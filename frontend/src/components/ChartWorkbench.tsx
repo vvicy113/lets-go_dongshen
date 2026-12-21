@@ -55,6 +55,7 @@ interface ChartWorkbenchProps {
   tradeDate: string;
   nextDate: string | null;
   spoilerFree: boolean;
+  isTodayLive?: boolean;
   initialMode?: PeriodMode;
   compareCodes?: string[];
   onSelectStock: (tsCode: string) => void;
@@ -70,6 +71,7 @@ export const ChartWorkbench: React.FC<ChartWorkbenchProps> = ({
   tradeDate,
   nextDate,
   spoilerFree,
+  isTodayLive = false,
   initialMode,
   compareCodes,
   onSelectStock,
@@ -91,7 +93,7 @@ export const ChartWorkbench: React.FC<ChartWorkbenchProps> = ({
   const [showBoll, setShowBoll] = useState(false);
   const [showZt, setShowZt] = useState(true);
   const [showExtraMarks, setShowExtraMarks] = useState(true);
-  const [stitchLive, setStitchLive] = useState<boolean>(() => isTradingHoursNow());
+  const [stitchLive, setStitchLive] = useState<boolean>(() => Boolean(isTodayLive || isTradingHoursNow()));
   const [liveBar, setLiveBar] = useState<KlineBar | null>(null);
   const [liveQuote, setLiveQuote] = useState<LiveQuote5Level | null>(null);
   const [liveTs, setLiveTs] = useState<string>('');
@@ -106,6 +108,11 @@ export const ChartWorkbench: React.FC<ChartWorkbenchProps> = ({
   useEffect(() => {
     if (initialMode) setPeriod(initialMode);
   }, [initialMode, compareCodes]);
+
+  // Auto-enable live K-line stitching & 1min intraday polling when viewing today (auto-off for historical dates)
+  useEffect(() => {
+    setStitchLive(Boolean(isTodayLive && !spoilerFree));
+  }, [isTodayLive, spoilerFree]);
 
   // Reset intraday date when global tradeDate or stock changes
   useEffect(() => {
@@ -178,11 +185,10 @@ export const ChartWorkbench: React.FC<ChartWorkbenchProps> = ({
     const timer = setInterval(() => {
       pull();
       if (period === 'split' || period === 'intraday') {
-        const todayStr = new Date().toISOString().slice(0, 10);
         const targetD = intradayDate || tradeDate;
-        if (targetD >= todayStr || isTradingHoursNow()) {
+        if ((isTodayLive && targetD === tradeDate) || isTradingHoursNow()) {
           api
-            .getIntraday(tsCode, isTradingHoursNow() ? todayStr : targetD, true)
+            .getIntraday(tsCode, targetD, true)
             .then((r) => {
               if (alive && r.available) setIntraday(r);
             })
@@ -194,15 +200,16 @@ export const ChartWorkbench: React.FC<ChartWorkbenchProps> = ({
       alive = false;
       clearInterval(timer);
     };
-  }, [stitchLive, tsCode, spoilerFree, period, intradayDate, tradeDate]);
+  }, [stitchLive, tsCode, spoilerFree, period, intradayDate, tradeDate, isTodayLive]);
 
   // Load intraday 1min (for split & intraday modes) or multi-period minute bars or batch compare
   useEffect(() => {
     if (!tsCode || !tradeDate) return;
     let alive = true;
+    const targetD = intradayDate || tradeDate;
+    const wantLiveIntraday = Boolean(isTodayLive && !spoilerFree && targetD === tradeDate);
     if (period === 'split' || period === 'intraday') {
-      const targetD = intradayDate || tradeDate;
-      api.getIntraday(tsCode, targetD).then((res) => {
+      api.getIntraday(tsCode, targetD, wantLiveIntraday).then((res) => {
         if (alive) setIntraday(res);
       });
     } else if (period === '5min' || period === '15min' || period === '30min' || period === '60min') {
@@ -214,14 +221,14 @@ export const ChartWorkbench: React.FC<ChartWorkbenchProps> = ({
         compareCodes && compareCodes.length >= 2
           ? compareCodes.slice(0, 6)
           : Array.from(new Set([tsCode, ...queue.map((q) => q.ts_code)])).slice(0, 6);
-      api.getBatchIntraday(codesToCompare, intradayDate || tradeDate).then((res) => {
+      api.getBatchIntraday(codesToCompare, targetD, wantLiveIntraday).then((res) => {
         if (alive) setCompareItems(res.items || []);
       });
     }
     return () => {
       alive = false;
     };
-  }, [tsCode, tradeDate, intradayDate, period, compareCodes, queue]);
+  }, [tsCode, tradeDate, intradayDate, period, compareCodes, queue, isTodayLive, spoilerFree]);
 
   // Stitch liveBar cleanly onto daily bars when enabled
   const effectiveBars = useMemo(() => {

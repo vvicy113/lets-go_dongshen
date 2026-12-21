@@ -6,18 +6,32 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from backend.core.automation import run_post_market_automations
+from backend.core.feed.tencent_feed import fetch_tencent_batch
+from backend.core.live_market import get_market_session_info
 from backend.db.sqlite import db_session
 
 router = APIRouter(prefix="/api/watchlist", tags=["watchlist"])
 
 
 @router.get("/groups")
-def api_get_watchlist_groups(trade_date: Optional[str] = Query(None)):
+def api_get_watchlist_groups(
+    trade_date: Optional[str] = Query(None),
+    live: Optional[bool] = Query(None, description="Overlay live Tencent quotes for today"),
+):
     with db_session() as conn:
+        sess = get_market_session_info(conn)
         ref_date = trade_date
         if not ref_date:
-            r = conn.execute("SELECT MAX(trade_date) FROM daily_bars").fetchone()
-            ref_date = r[0] if r and r[0] else ""
+            if sess["today_active"]:
+                ref_date = sess["today"]
+            else:
+                r = conn.execute("SELECT MAX(trade_date) FROM daily_bars").fetchone()
+                ref_date = r[0] if r and r[0] else ""
+
+        use_live = bool(
+            live is True
+            or (live is None and ref_date == sess["today"] and sess["should_use_live"])
+        )
 
         groups = [
             dict(r)
@@ -72,25 +86,51 @@ def api_get_watchlist_groups(trade_date: Optional[str] = Query(None)):
                 )
             }
 
+        live_map = {}
+        live_ts = ""
+        if use_live and codes:
+            snap = fetch_tencent_batch(codes)
+            live_ts = snap.get("timestamp") or ""
+            live_map = {q["ts_code"]: q for q in snap.get("quotes") or []}
+
         by_group = {g["id"]: [] for g in groups}
         for r in items_raw:
             it = dict(r)
             bar = bar_map.get(it["ts_code"])
             zt = zt_map.get(it["ts_code"])
             zb = zb_map.get(it["ts_code"])
-            curr_close = bar["close"] if bar else None
-            it["close"] = curr_close
-            it["pct_chg"] = round(bar["pct_chg"], 2) if bar else None
-            it["amount_yi"] = round((bar["amount"] or 0.0) / 1e8, 2) if bar else None
+            lq = live_map.get(it["ts_code"]) if use_live else None
+
+            if lq and lq.get("price"):
+                curr_close = lq["price"]
+                it["close"] = curr_close
+                it["pct_chg"] = round(lq["pct_chg"], 2)
+                it["amount_yi"] = round((lq.get("amount_wan") or 0.0) / 1e4, 2)
+                live_badge = (
+                    "涨停"
+                    if lq.get("is_limit_up")
+                    else ("炸板" if lq.get("is_broken") else ("跌停" if lq.get("is_limit_down") else ""))
+                )
+            else:
+                curr_close = bar["close"] if bar else None
+                it["close"] = curr_close
+                it["pct_chg"] = round(bar["pct_chg"], 2) if bar else None
+                it["amount_yi"] = round((bar["amount"] or 0.0) / 1e8, 2) if bar else None
+                live_badge = ""
+
             it["gain_since_added"] = (
                 round((curr_close / it["added_price"] - 1.0) * 100.0, 2)
                 if (curr_close and it["added_price"] and it["added_price"] > 0)
                 else None
             )
             it["status_badge"] = (
-                (zt.get("kpl_status") or (f"{zt['lianban_days']}板" if zt["lianban_days"] > 1 else "首板"))
-                if zt
-                else ("炸板" if zb else "")
+                live_badge
+                if (use_live and live_badge)
+                else (
+                    (zt.get("kpl_status") or (f"{zt['lianban_days']}板" if zt["lianban_days"] > 1 else "首板"))
+                    if zt
+                    else ("炸板" if zb else "")
+                )
             )
             it["risk_ann_count"] = ann_risk_map.get(it["ts_code"], 0)
             if it["group_id"] in by_group:
@@ -108,7 +148,12 @@ def api_get_watchlist_groups(trade_date: Optional[str] = Query(None)):
             gains = [x["gain_since_added"] for x in g["items"] if x.get("gain_since_added") is not None]
             g["avg_gain_since_added"] = round(sum(gains) / len(gains), 2) if gains else None
             g["red_ratio"] = round(sum(1 for v in gains if v > 0) / len(gains) * 100.0, 1) if gains else None
-        return {"trade_date": ref_date, "groups": groups}
+        return {
+            "trade_date": ref_date,
+            "is_live": use_live,
+            "live_timestamp": live_ts,
+            "groups": groups,
+        }
 
 
 class AutomationRunPayload(BaseModel):

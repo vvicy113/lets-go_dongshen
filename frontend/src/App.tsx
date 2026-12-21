@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api/client';
 import { AiAssistantPage } from './components/AiAssistantPage';
 import { BacktestReplayPage } from './components/BacktestReplayPage';
@@ -35,6 +35,14 @@ export default function App() {
   const [datesMeta, setDatesMeta] = useState<DatesResponse | null>(null);
   const [tradeDate, setTradeDate] = useState<string>('');
   const [spoilerFree, setSpoilerFree] = useState<boolean>(false);
+
+  // V2.7 LIVE-FIRST state
+  const [liveMode, setLiveMode] = useState<boolean>(false);
+  const [autoRefreshSec, setAutoRefreshSec] = useState<0 | 5 | 10>(0);
+  const [refreshNonce, setRefreshNonce] = useState<number>(0);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const forceRefreshRef = useRef<boolean>(false);
+  const liveInitRef = useRef<boolean>(false);
 
   // Overview data states
   const [overview, setOverview] = useState<DailyOverview | null>(null);
@@ -119,30 +127,92 @@ export default function App() {
     navHistory.pushEntry(label, kind, next);
   };
 
+  const session = datesMeta?.session;
+  const isViewingToday = Boolean(session?.today_active && tradeDate === session.today);
+  const effectiveLive = Boolean(isViewingToday && liveMode);
+
   const loadDates = useCallback(() => {
     api.getDates().then((meta) => {
       setDatesMeta(meta);
-      setTradeDate((prev) => prev || meta.latest_date);
+      setTradeDate((prev) => {
+        const nextDate = prev || meta.latest_date;
+        if (!liveInitRef.current && meta.session) {
+          liveInitRef.current = true;
+          const onToday = Boolean(meta.session.today_active && nextDate === meta.session.today);
+          setLiveMode(onToday && Boolean(meta.session.should_use_live));
+          setAutoRefreshSec(onToday && meta.session.is_live_session ? 10 : 0);
+        }
+        return nextDate;
+      });
     });
   }, []);
 
   useEffect(() => {
     loadDates();
+    // Periodically refresh market session state every 60s (e.g. crossing 09:15 / 15:02 / post-market archive)
+    const timer = setInterval(() => {
+      api
+        .getDates()
+        .then((meta) => setDatesMeta(meta))
+        .catch(() => {});
+    }, 60000);
+    return () => clearInterval(timer);
   }, [loadDates]);
 
-  // Reset theme highlight when switching date
+  // Reset theme highlight & sync LIVE mode cleanly when switching date
   useEffect(() => {
     setSelectedTheme(null);
-  }, [tradeDate]);
+    if (!session || !tradeDate) return;
+    if (session.today_active && tradeDate === session.today) {
+      setLiveMode(Boolean(session.should_use_live));
+      if (session.is_live_session) {
+        setAutoRefreshSec((prev) => (prev === 0 ? 10 : prev));
+      }
+    } else {
+      setLiveMode(false);
+    }
+  }, [tradeDate, session?.today, session?.today_active]);
 
-  // Fetch overview, broken tracker, KPL auction, and sentiment curve when tradeDate changes
+  // Auto-refresh live dashboard every 5s / 10s when viewing Today in LIVE mode
+  useEffect(() => {
+    if (activeTab !== 'overview' || !effectiveLive || autoRefreshSec <= 0) return;
+    const timer = setInterval(() => {
+      setRefreshNonce((n) => n + 1);
+    }, autoRefreshSec * 1000);
+    return () => clearInterval(timer);
+  }, [activeTab, effectiveLive, autoRefreshSec]);
+
+  const handleManualRefresh = () => {
+    forceRefreshRef.current = true;
+    setRefreshNonce((n) => n + 1);
+  };
+
+  const handleToggleLiveMode = () => {
+    if (!isViewingToday) return;
+    setLiveMode((prev) => {
+      const next = !prev;
+      if (next && session?.is_live_session && autoRefreshSec === 0) {
+        setAutoRefreshSec(10);
+      }
+      if (!next && !session?.today_archived) {
+        // Stay live if today hasn't been archived to local DB yet
+        return true;
+      }
+      return next;
+    });
+  };
+
+  // Fetch overview, broken tracker, KPL auction, and sentiment curve when tradeDate / live / refresh changes
   useEffect(() => {
     if (!tradeDate) return;
     let alive = true;
+    const isForce = forceRefreshRef.current;
+    forceRefreshRef.current = false;
+    setIsRefreshing(true);
     Promise.all([
-      api.getOverview(tradeDate),
-      api.getBroken(tradeDate),
-      api.getSentimentCurve(tradeDate, curveDays),
+      api.getOverview(tradeDate, effectiveLive, isForce),
+      api.getBroken(tradeDate, effectiveLive),
+      api.getSentimentCurve(tradeDate, curveDays, effectiveLive),
       api.getKplAuction(tradeDate, 80).catch(() => null),
     ])
       .then(([ov, brk, crv, auc]) => {
@@ -152,18 +222,21 @@ export default function App() {
         setCurvePoints(crv.items);
         setKplAuction(auc);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setIsRefreshing(false);
+      });
     return () => {
       alive = false;
     };
-  }, [tradeDate, curveDays]);
+  }, [tradeDate, curveDays, effectiveLive, refreshNonce]);
 
-  // Fetch ladder when date or ladder filters change
+  // Fetch ladder when date, filters, live mode, or refresh tick changes
   useEffect(() => {
     if (!tradeDate) return;
     let alive = true;
     api
-      .getLadder(tradeDate, { includeSt, boardFilter, excludeYizi, sortBy })
+      .getLadder(tradeDate, { includeSt, boardFilter, excludeYizi, sortBy, live: effectiveLive })
       .then((res) => {
         if (!alive) return;
         setLadder(res);
@@ -186,14 +259,14 @@ export default function App() {
     return () => {
       alive = false;
     };
-  }, [tradeDate, includeSt, boardFilter, excludeYizi, sortBy]);
+  }, [tradeDate, includeSt, boardFilter, excludeYizi, sortBy, effectiveLive, refreshNonce]);
 
   // Fetch theme strength
   useEffect(() => {
     if (!tradeDate) return;
     let alive = true;
     api
-      .getThemes(tradeDate, themeLevel, includeSt, themeCluster, themeSortBy)
+      .getThemes(tradeDate, themeLevel, includeSt, themeCluster, themeSortBy, effectiveLive)
       .then((res) => {
         if (alive) setThemes(res);
       })
@@ -201,7 +274,7 @@ export default function App() {
     return () => {
       alive = false;
     };
-  }, [tradeDate, themeLevel, includeSt, themeCluster, themeSortBy]);
+  }, [tradeDate, themeLevel, includeSt, themeCluster, themeSortBy, effectiveLive, refreshNonce]);
 
   const handleSetEmotionPhase = async (phase: string) => {
     if (!tradeDate) return;
@@ -327,6 +400,13 @@ export default function App() {
         onSelectDate={handleSelectDateWithTrail}
         onSelectStock={handleGlobalSearchSelect}
         onSelectConcept={handleOpenConceptWithTrail}
+        isLiveMode={effectiveLive}
+        liveTimestamp={overview?.live_timestamp || ''}
+        autoRefreshSec={autoRefreshSec}
+        isRefreshing={isRefreshing}
+        onToggleLiveMode={handleToggleLiveMode}
+        onChangeAutoRefresh={setAutoRefreshSec}
+        onManualRefresh={handleManualRefresh}
         navEntries={navHistory.entries}
         navCursor={navHistory.cursor}
         canGoBack={navHistory.canGoBack}
@@ -425,6 +505,7 @@ export default function App() {
                 tradeDate={tradeDate}
                 nextDate={overview?.next_trade_date ?? null}
                 spoilerFree={spoilerFree}
+                isTodayLive={isViewingToday}
                 initialMode={chartInitialMode}
                 compareCodes={compareCodes}
                 onSelectStock={(code) => {
@@ -456,6 +537,8 @@ export default function App() {
           {activeTab === 'watchlist' && (
             <WatchlistScreenerPage
               tradeDate={tradeDate}
+              isLiveMode={effectiveLive}
+              isLiveSession={Boolean(session?.is_live_session)}
               onOpenStock={handleOpenInWorkbench}
               onOpenConcept={handleOpenConceptWithTrail}
               onSendToRadar={handleSendGroupToRadar}
@@ -477,6 +560,7 @@ export default function App() {
           {activeTab === 'radar' && (
             <IntradayRadarPage
               tradeDate={tradeDate}
+              isLiveSession={Boolean(session?.is_live_session)}
               onOpenStock={handleOpenInWorkbench}
               customPool={radarCustomPool}
               onClearCustomPool={() => setRadarCustomPool(null)}
@@ -503,6 +587,7 @@ export default function App() {
         tradeDate={tradeDate}
         nextDate={overview?.next_trade_date ?? null}
         spoilerFree={spoilerFree}
+        isTodayLive={isViewingToday}
         onSelectStock={(code) => {
           const nm = stockQueue.find((x) => x.ts_code === code)?.name || code;
           setDrawerStock(code);
@@ -529,6 +614,7 @@ export default function App() {
       <ConceptMembersDrawer
         conceptName={activeConcept}
         tradeDate={tradeDate}
+        defaultLive={effectiveLive}
         onChangeConcept={handleOpenConceptWithTrail}
         onClose={handleCloseConceptWithTrail}
         onSelectStock={handleOpenInWorkbench}

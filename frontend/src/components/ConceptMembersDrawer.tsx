@@ -25,6 +25,7 @@ import {
 interface ConceptMembersDrawerProps {
   conceptName: string | null;
   tradeDate: string;
+  defaultLive?: boolean;
   onChangeConcept: (name: string) => void;
   onClose: () => void;
   onSelectStock: (tsCode: string, queue: QueueItem[], queueTitle: string) => void;
@@ -44,13 +45,14 @@ function isTradingHoursNow(): boolean {
 export const ConceptMembersDrawer: React.FC<ConceptMembersDrawerProps> = ({
   conceptName,
   tradeDate,
+  defaultLive,
   onChangeConcept,
   onClose,
   onSelectStock,
 }) => {
   const [data, setData] = useState<ConceptMembersResponse | null>(null);
   const [loading, setLoading] = useState(false);
-  const [live, setLive] = useState<boolean>(() => isTradingHoursNow());
+  const [live, setLive] = useState<boolean>(() => (defaultLive !== undefined ? defaultLive : isTradingHoursNow()));
   const [source, setSource] = useState<'all' | 'kpl' | 'ths' | 'industry'>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [sortBy, setSortBy] = useState<SortKey>('default');
@@ -61,6 +63,10 @@ export const ConceptMembersDrawer: React.FC<ConceptMembersDrawerProps> = ({
   const [conceptQuery, setConceptQuery] = useState('');
   const [conceptHits, setConceptHits] = useState<ConceptTagItem[]>([]);
   const [showDropdown, setShowDropdown] = useState(false);
+
+  useEffect(() => {
+    if (defaultLive !== undefined) setLive(defaultLive);
+  }, [defaultLive]);
 
   useEffect(() => {
     if (!conceptName) return;

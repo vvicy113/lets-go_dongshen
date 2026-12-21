@@ -7,6 +7,7 @@ Fast free intraday batch quote providers (~185ms/batch):
 import datetime
 import sqlite3
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional
 
 import requests
@@ -44,10 +45,12 @@ def fetch_tencent_batch(
     quotes: List[Dict[str, Any]] = []
     lim_lookup = limit_map or {}
     uniq_codes = list(dict.fromkeys([c.strip().upper() for c in ts_codes if c.strip()]))
+    chunks = [uniq_codes[i : i + 60] for i in range(0, len(uniq_codes), 60)]
 
-    sess = requests.Session()
-    for i in range(0, len(uniq_codes), 60):
-        chunk = uniq_codes[i : i + 60]
+    def _fetch_chunk(chunk: List[str]) -> List[Dict[str, Any]]:
+        chunk_quotes: List[Dict[str, Any]] = []
+        sess = requests.Session()
+        sess.trust_env = False
         q_str = ",".join(_to_tx_code(c) for c in chunk)
         try:
             resp = sess.get(f"https://qt.gtimg.cn/q={q_str}", timeout=5)
@@ -135,7 +138,7 @@ def fetch_tencent_batch(
                     else datetime.date.today().isoformat()
                 )
 
-                quotes.append(
+                chunk_quotes.append(
                     {
                         "ts_code": ts_code,
                         "name": name,
@@ -176,7 +179,16 @@ def fetch_tencent_batch(
                     }
                 )
         except Exception:
-            continue
+            pass
+        return chunk_quotes
+
+    if len(chunks) <= 1:
+        for ch in chunks:
+            quotes.extend(_fetch_chunk(ch))
+    else:
+        with ThreadPoolExecutor(max_workers=min(5, len(chunks))) as ex:
+            for part in ex.map(_fetch_chunk, chunks):
+                quotes.extend(part)
 
     return {
         "source": "tencent",
@@ -240,51 +252,45 @@ def fetch_tushare_auction_burst(conn: sqlite3.Connection, trade_date_iso: str) -
 
 def fetch_live_market_movers(limit: int = 24) -> List[str]:
     """
-    Free market-wide intraday dynamic scanner (Eastmoney ~400ms):
-    Captures top pct_chg leaders & 5-minute rapid surging stocks across ALL 5,500+ A-shares
-    so newly erupting intraday themes/first-boards are dynamically added to the radar pool!
+    Free market-wide intraday dynamic scanner (direct HTTP, proxy-free):
+      1. Eastmoney `push2ex.eastmoney.com/getTopicZTPool` (~50ms) for today's live limit-up leaders
+      2. Sina `Market_Center.getHQNodeData` (~250ms) for top surging A-shares
     """
     codes: List[str] = []
     seen = set()
     headers = {"User-Agent": "Mozilla/5.0", "Referer": "https://quote.eastmoney.com/"}
-    for fid, pz in (("f3", limit), ("f11", max(10, limit // 2))):  # f3=涨跌幅, f11=5分钟涨速
-        try:
-            resp = requests.get(
-                "https://push2.eastmoney.com/api/qt/clist/get",
-                params={
-                    "pn": 1,
-                    "pz": pz,
-                    "po": 1,
-                    "np": 1,
-                    "fltt": 2,
-                    "invt": 2,
-                    "fid": fid,
-                    "fs": "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23",
-                    "fields": "f12,f13,f14,f3,f6",
-                },
-                headers=headers,
-                timeout=4,
-            )
-            if resp.status_code != 200:
-                continue
-            diff = ((resp.json() or {}).get("data") or {}).get("diff") or []
-            for row in diff:
-                sym = str(row.get("f12") or "").strip()
-                nm = str(row.get("f14") or "")
-                mkt = int(row.get("f13") or 0)
+    sess = requests.Session()
+    sess.trust_env = False
+
+    # 1. Fast Eastmoney live ZT pool (100% reliable, ~50ms)
+    try:
+        ymd = datetime.date.today().strftime("%Y%m%d")
+        r_zt = sess.get(
+            "https://push2ex.eastmoney.com/getTopicZTPool",
+            params={"ut": "7eea3edcaed734bea9cbfc24409ed989", "dpt": "wz.ztzt", "Pageindex": 0, "pagesize": limit, "sort": "fbt:asc", "date": ymd},
+            headers=headers,
+            timeout=3.5,
+        )
+        if r_zt.status_code == 200:
+            pool = ((r_zt.json() or {}).get("data") or {}).get("pool") or []
+            for row in pool:
+                sym = str(row.get("c") or "").strip().zfill(6)
+                nm = str(row.get("n") or "")
+                mkt = int(row.get("m") or 0)
                 if not sym or "ST" in nm.upper():
                     continue
-                exch = "SH" if mkt == 1 else "SZ"
+                exch = "BJ" if sym.startswith(("4", "8", "92")) else ("SH" if mkt == 1 or sym.startswith("6") else "SZ")
                 ts_code = f"{sym}.{exch}"
                 if ts_code not in seen:
                     seen.add(ts_code)
                     codes.append(ts_code)
-        except Exception:
-            continue
-    # Fallback to Sina live movers if Eastmoney is rate-limited
-    if not codes:
+    except Exception:
+        pass
+
+    # 2. Sina top pct_chg movers across all A-shares (fills remaining slots with surging non-ZT movers)
+    if len(codes) < limit:
         try:
-            r = requests.get(
+            r = sess.get(
                 "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData",
                 params={"page": 1, "num": limit, "sort": "changepercent", "asc": 0, "node": "hs_a"},
                 headers=headers,

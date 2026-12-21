@@ -8,6 +8,8 @@ import {
   Eye,
   EyeOff,
   History,
+  Radio,
+  RefreshCw,
   Search,
   Sparkles,
   Tag,
@@ -28,6 +30,13 @@ interface TopBarProps {
   onSelectDate: (d: string) => void;
   onSelectStock: (tsCode: string, name?: string) => void;
   onSelectConcept?: (conceptName: string) => void;
+  isLiveMode?: boolean;
+  liveTimestamp?: string;
+  autoRefreshSec?: 0 | 5 | 10;
+  isRefreshing?: boolean;
+  onToggleLiveMode?: () => void;
+  onChangeAutoRefresh?: (sec: 0 | 5 | 10) => void;
+  onManualRefresh?: () => void;
   navEntries?: NavEntry[];
   navCursor?: number;
   canGoBack?: boolean;
@@ -36,6 +45,16 @@ interface TopBarProps {
   onGoForward?: () => void;
   onJumpNavIndex?: (idx: number) => void;
 }
+
+const PHASE_LABEL: Record<string, string> = {
+  pre_market: '盘前',
+  pre_open: '即将开盘',
+  auction: '集合竞价',
+  trading: '盘中实时',
+  lunch_break: '午间休市',
+  post_close: '今日盘后',
+  closed: '休市',
+};
 
 export const TopBar: React.FC<TopBarProps> = ({
   tradeDate,
@@ -47,6 +66,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSelectDate,
   onSelectStock,
   onSelectConcept,
+  isLiveMode = false,
+  liveTimestamp = '',
+  autoRefreshSec = 0,
+  isRefreshing = false,
+  onToggleLiveMode,
+  onChangeAutoRefresh,
+  onManualRefresh,
   navEntries = [],
   navCursor = -1,
   canGoBack = false,
@@ -153,27 +179,27 @@ export const TopBar: React.FC<TopBarProps> = ({
   };
 
   return (
-    <header className="h-13 shrink-0 border-b border-terminal-border bg-terminal-surface/95 backdrop-blur px-4 py-2 flex items-center justify-between gap-3 z-30">
+    <header className="h-12 shrink-0 border-b border-terminal-border bg-terminal-surface/95 backdrop-blur px-3 py-1.5 flex items-center justify-between gap-2 z-30">
       {/* Brand + Global Back/Forward/Trajectory Controls */}
-      <div className="flex items-center gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="w-7 h-7 rounded-md bg-gradient-to-br from-red-500 to-amber-500 flex items-center justify-center shadow-lg shadow-red-500/20">
+      <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="w-7 h-7 rounded-md bg-gradient-to-br from-red-500 to-amber-500 flex items-center justify-center shadow-lg shadow-red-500/20 shrink-0">
             <Zap className="w-4 h-4 text-white fill-white" />
           </div>
-          <div className="leading-tight">
+          <div className="leading-tight whitespace-nowrap">
             <div className="flex items-center gap-1.5">
               <span className="font-bold tracking-tight text-slate-100 text-sm">AlphaReview</span>
               <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium">
-                V2.6
+                V2.7
               </span>
             </div>
-            <div className="text-[10px] text-slate-500 hidden xl:block">A股短线复盘终端</div>
+            <div className="text-[10px] text-slate-500 hidden 2xl:block">A股短线复盘终端</div>
           </div>
         </div>
 
         {/* Navigation History Back / Forward / Trail Popover */}
         {onGoBack && onGoForward && (
-          <div ref={trailBoxRef} className="relative flex items-center bg-terminal-bg border border-terminal-border rounded-lg p-0.5">
+          <div ref={trailBoxRef} className="relative flex items-center bg-terminal-bg border border-terminal-border rounded-lg p-0.5 shrink-0 whitespace-nowrap">
             <button
               disabled={!canGoBack}
               onClick={onGoBack}
@@ -192,13 +218,13 @@ export const TopBar: React.FC<TopBarProps> = ({
             </button>
             <button
               onClick={() => setOpenTrail((v) => !v)}
-              className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] transition ${
+              className={`inline-flex items-center gap-1 px-1.5 py-1 rounded text-[11px] whitespace-nowrap transition ${
                 openTrail ? 'bg-amber-500/20 text-amber-200' : 'text-slate-400 hover:text-slate-100 hover:bg-terminal-hover'
               }`}
               title="查看完整浏览轨迹，一键回跳任意历史节点"
             >
-              <History className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">轨迹</span>
+              <History className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden 2xl:inline">轨迹</span>
               {navEntries.length > 0 && (
                 <span className="font-mono text-[10px] text-slate-500">
                   {navCursor + 1}/{navEntries.length}
@@ -272,19 +298,19 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
       </div>
 
-      {/* Time Machine */}
-      <div className="flex items-center gap-1.5 bg-terminal-bg border border-terminal-border rounded-lg p-1">
+      {/* Time Machine + LIVE Controls */}
+      <div className="flex items-center gap-1 bg-terminal-bg border border-terminal-border rounded-lg p-0.5 shrink-0 whitespace-nowrap">
         <button
           disabled={!prevDate}
           onClick={() => prevDate && onSelectDate(prevDate)}
-          className="flex items-center gap-0.5 px-2 py-1 rounded text-xs text-slate-300 hover:bg-terminal-hover disabled:opacity-30 disabled:cursor-not-allowed transition"
+          className="flex items-center gap-0.5 px-1.5 py-1 rounded text-xs text-slate-300 hover:bg-terminal-hover disabled:opacity-30 disabled:cursor-not-allowed whitespace-nowrap transition"
           title="上一交易日"
         >
-          <ChevronLeft className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">上一日</span>
+          <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden xl:inline">上一日</span>
         </button>
 
-        <div className="relative flex items-center gap-1.5 px-2.5 py-1 rounded bg-terminal-elevated border border-terminal-border/80">
+        <div className="relative flex items-center gap-1.5 px-2 py-1 rounded bg-terminal-elevated border border-terminal-border/80 whitespace-nowrap shrink-0">
           <Calendar className="w-3.5 h-3.5 text-amber-400 shrink-0" />
           <input
             type="date"
@@ -294,27 +320,110 @@ export const TopBar: React.FC<TopBarProps> = ({
             onChange={(e) => handleDateInputChange(e.target.value)}
             className="bg-transparent text-xs font-mono font-semibold text-slate-100 focus:outline-none cursor-pointer [color-scheme:dark]"
           />
-          <span className="text-[11px] text-slate-400 font-medium">{weekdayLabel(tradeDate)}</span>
+          <span className="text-[11px] text-slate-400 font-medium whitespace-nowrap">{weekdayLabel(tradeDate)}</span>
         </div>
 
         <button
           disabled={!nextDate}
           onClick={() => nextDate && onSelectDate(nextDate)}
-          className="flex items-center gap-0.5 px-2 py-1 rounded text-xs text-slate-300 hover:bg-terminal-hover disabled:opacity-30 disabled:cursor-not-allowed transition"
+          className="flex items-center gap-0.5 px-1.5 py-1 rounded text-xs text-slate-300 hover:bg-terminal-hover disabled:opacity-30 disabled:cursor-not-allowed whitespace-nowrap transition"
           title="下一交易日"
         >
-          <span className="hidden sm:inline">下一日</span>
-          <ChevronRight className="w-3.5 h-3.5" />
+          <span className="hidden xl:inline">下一日</span>
+          <ChevronRight className="w-3.5 h-3.5 shrink-0" />
         </button>
 
-        {datesMeta?.latest_date && tradeDate !== datesMeta.latest_date && (
+        {/* Jump to Today / Latest Date */}
+        {datesMeta?.session?.today_active && tradeDate !== datesMeta.session.today ? (
           <button
-            onClick={() => onSelectDate(datesMeta.latest_date)}
-            className="px-2 py-1 rounded text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-200 transition"
-            title="跳至最新全行情日（含日K与涨跌分布）"
+            onClick={() => onSelectDate(datesMeta.session!.today)}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold bg-red-500/20 hover:bg-red-500/30 text-red-200 border border-red-500/45 whitespace-nowrap shrink-0 transition"
+            title={`一键回到今日 (${datesMeta.session.today}) 实时盘面`}
           >
-            最新全行情
+            <Radio className="w-3 h-3 animate-pulse text-red-400 shrink-0" />
+            今日实时
           </button>
+        ) : (
+          datesMeta?.latest_date &&
+          tradeDate !== datesMeta.latest_date && (
+            <button
+              onClick={() => onSelectDate(datesMeta.latest_date)}
+              className="px-2 py-1 rounded text-[11px] bg-slate-800 hover:bg-slate-700 text-slate-200 whitespace-nowrap shrink-0 transition"
+              title="跳至最新全行情日（含日K与涨跌分布）"
+            >
+              最新全行情
+            </button>
+          )
+        )}
+
+        {/* LIVE Session / Post-Close Mode Pill when viewing Today */}
+        {datesMeta?.session?.today_active && tradeDate === datesMeta.session.today && (
+          <div className="flex items-center gap-1 pl-1 border-l border-terminal-border/80 shrink-0 whitespace-nowrap">
+            <button
+              onClick={onToggleLiveMode}
+              disabled={!isLiveMode && !datesMeta.session.today_active}
+              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded text-[11px] font-semibold border whitespace-nowrap shrink-0 transition ${
+                isLiveMode
+                  ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/50 hover:bg-emerald-500/30'
+                  : 'bg-terminal-elevated text-slate-300 border-slate-600 hover:border-emerald-500/50 hover:text-emerald-200'
+              }`}
+              title={
+                isLiveMode
+                  ? datesMeta.session.today_archived
+                    ? '当前展示实时通道快照（点击可切换至本地盘后归档）'
+                    : '当前展示今日实时通道快照（盘后自动归档前保持实时）'
+                  : '当前展示本地盘后归档（点击可切换至实时接口快照）'
+              }
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  isLiveMode ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+                }`}
+              />
+              <span>
+                {isLiveMode
+                  ? datesMeta.session.is_live_session
+                    ? `LIVE ${PHASE_LABEL[datesMeta.session.phase] || '实时'}`
+                    : 'LIVE 实时快照'
+                  : PHASE_LABEL[datesMeta.session.phase] || '盘后归档'}
+              </span>
+              {isLiveMode && liveTimestamp && (
+                <span className="font-mono text-[10px] text-emerald-300/90 hidden 2xl:inline">
+                  {liveTimestamp}
+                </span>
+              )}
+            </button>
+
+            {isLiveMode && onChangeAutoRefresh && (
+              <div className="hidden lg:flex items-center bg-terminal-elevated rounded border border-terminal-border p-0.5 text-[10px] font-mono shrink-0 whitespace-nowrap">
+                {([5, 10, 0] as const).map((sec) => (
+                  <button
+                    key={sec}
+                    onClick={() => onChangeAutoRefresh(sec)}
+                    className={`px-1.5 py-0.5 rounded whitespace-nowrap transition ${
+                      autoRefreshSec === sec
+                        ? 'bg-emerald-500/25 text-emerald-200 font-bold'
+                        : 'text-slate-500 hover:text-slate-300'
+                    }`}
+                    title={sec === 0 ? '暂停自动轮询' : `每 ${sec} 秒自动刷新盘面`}
+                  >
+                    {sec === 0 ? '手动' : `${sec}s`}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {isLiveMode && onManualRefresh && (
+              <button
+                onClick={onManualRefresh}
+                disabled={isRefreshing}
+                className="p-1 rounded text-emerald-300 hover:bg-terminal-hover disabled:opacity-40 shrink-0 transition"
+                title="立即强制刷新今日实时盘面"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+              </button>
+            )}
+          </div>
         )}
 
         {datesMeta?.latest_any_date &&
@@ -322,7 +431,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           tradeDate !== datesMeta.latest_any_date && (
             <button
               onClick={() => onSelectDate(datesMeta.latest_any_date)}
-              className="px-2 py-1 rounded text-[11px] bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 transition"
+              className="px-2 py-1 rounded text-[11px] bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 whitespace-nowrap shrink-0 transition"
               title="跳至最新涨停库日期"
             >
               最新涨停日
@@ -331,22 +440,22 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       {/* Right Tools: Spoiler-Free Toggle + Global Search */}
-      <div className="flex items-center gap-2.5">
+      <div className="flex items-center gap-2 shrink-0">
         <button
           onClick={onToggleSpoilerFree}
-          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition ${
+          className={`flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 transition ${
             spoilerFree
               ? 'bg-amber-500/20 text-amber-200 border-amber-500/50 shadow-sm shadow-amber-500/10'
               : 'bg-terminal-bg text-slate-400 border-terminal-border hover:text-slate-200 hover:border-slate-600'
           }`}
           title="开启后 K 线图将隐藏复盘日之后的未来走势，用于历史复盘演练"
         >
-          {spoilerFree ? <EyeOff className="w-3.5 h-3.5 text-amber-300" /> : <Eye className="w-3.5 h-3.5" />}
-          <span>{spoilerFree ? '防剧透: 开' : '防剧透: 关'}</span>
+          {spoilerFree ? <EyeOff className="w-3.5 h-3.5 text-amber-300 shrink-0" /> : <Eye className="w-3.5 h-3.5 shrink-0" />}
+          <span>{spoilerFree ? '防剧透:开' : '防剧透:关'}</span>
         </button>
 
         {/* Search */}
-        <div ref={searchBoxRef} className="relative w-60 lg:w-72">
+        <div ref={searchBoxRef} className="relative w-48 xl:w-60 2xl:w-68">
           <div className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-terminal-bg border border-terminal-border focus-within:border-amber-500/60 transition">
             <Search className="w-3.5 h-3.5 text-slate-500 shrink-0" />
             <input

@@ -1,3 +1,16 @@
+export interface MarketSessionInfo {
+  today: string;
+  now_time: string;
+  is_trading_day: boolean;
+  phase: 'pre_market' | 'pre_open' | 'auction' | 'trading' | 'lunch_break' | 'post_close' | 'closed' | string;
+  is_live_session: boolean;
+  today_active: boolean;
+  today_archived: boolean;
+  today_has_official_pools: boolean;
+  should_use_live: boolean;
+  prev_trade_date: string;
+}
+
 export interface DatesResponse {
   dates: string[];
   full_bar_dates: string[];
@@ -5,6 +18,7 @@ export interface DatesResponse {
   latest_any_date: string;
   min_date: string;
   total_days: number;
+  session?: MarketSessionInfo;
 }
 
 export interface MaxBoardStock {
@@ -77,6 +91,10 @@ export interface DailyOverview {
   emotion_phase: string;
   has_review: boolean;
   indices?: IndexQuote[];
+  is_live?: boolean;
+  live_timestamp?: string;
+  market_phase?: string;
+  projected_amount?: number | null;
 }
 
 export interface SentimentPoint {
@@ -182,6 +200,8 @@ export interface LadderResponse {
   tiers: LadderTier[];
   items: LimitUpStock[];
   trend_leaders?: TrendLeaderItem[];
+  is_live?: boolean;
+  live_timestamp?: string;
 }
 
 export interface PrevLbBrokenItem {
@@ -252,6 +272,8 @@ export interface BrokenTrackerResponse {
   dt_source?: 'official' | 'inferred';
   limit_down_stocks: LimitDownItem[];
   limit_down_total: number;
+  is_live?: boolean;
+  live_timestamp?: string;
 }
 
 export interface KplAuctionItem {
@@ -313,6 +335,8 @@ export interface ThemeStrengthResponse {
   level: string;
   recent_dates: string[];
   themes: ThemeStrengthItem[];
+  is_live?: boolean;
+  live_timestamp?: string;
 }
 
 export interface KlineBar {

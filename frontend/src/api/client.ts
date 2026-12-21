@@ -12,6 +12,7 @@ import type {
   LadderResponse,
   LiveQuote5Level,
   LiveZtLadderResponse,
+  MarketSessionInfo,
   MinuteBarsResponse,
   SearchStockItem,
   SentimentPoint,
@@ -45,16 +46,31 @@ async function sendJson<T>(url: string, method: 'POST' | 'PATCH' | 'DELETE', bod
 
 export const api = {
   // === Market & Overview ===
+  getSession: () => getJson<MarketSessionInfo>('/api/market/session'),
   getDates: () => getJson<DatesResponse>('/api/market/dates'),
-  getOverview: (tradeDate: string) =>
-    getJson<DailyOverview>(`/api/market/overview?trade_date=${encodeURIComponent(tradeDate)}`),
-  getSentimentCurve: (endDate: string, days = 60) =>
-    getJson<{ end_date: string; days: number; items: SentimentPoint[] }>(
-      `/api/market/sentiment-curve?end_date=${encodeURIComponent(endDate)}&days=${days}`,
-    ),
+  getOverview: (tradeDate: string, live?: boolean, refresh = false) => {
+    const params = new URLSearchParams({ trade_date: tradeDate });
+    if (live !== undefined) params.set('live', String(live));
+    if (refresh) params.set('refresh', 'true');
+    return getJson<DailyOverview>(`/api/market/overview?${params.toString()}`);
+  },
+  getSentimentCurve: (endDate: string, days = 60, live?: boolean) => {
+    const params = new URLSearchParams({ end_date: endDate, days: String(days) });
+    if (live !== undefined) params.set('live', String(live));
+    return getJson<{ end_date: string; days: number; items: SentimentPoint[] }>(
+      `/api/market/sentiment-curve?${params.toString()}`,
+    );
+  },
   getLadder: (
     tradeDate: string,
-    opts: { includeSt?: boolean; boardFilter?: string; excludeYizi?: boolean; naturalOnly?: boolean; sortBy?: string } = {},
+    opts: {
+      includeSt?: boolean;
+      boardFilter?: string;
+      excludeYizi?: boolean;
+      naturalOnly?: boolean;
+      sortBy?: string;
+      live?: boolean;
+    } = {},
   ) => {
     const params = new URLSearchParams({
       trade_date: tradeDate,
@@ -64,10 +80,14 @@ export const api = {
       natural_only: String(Boolean(opts.naturalOnly)),
       sort_by: opts.sortBy || 'first_seal_time',
     });
+    if (opts.live !== undefined) params.set('live', String(opts.live));
     return getJson<LadderResponse>(`/api/market/ladder?${params.toString()}`);
   },
-  getBroken: (tradeDate: string) =>
-    getJson<BrokenTrackerResponse>(`/api/market/broken?trade_date=${encodeURIComponent(tradeDate)}`),
+  getBroken: (tradeDate: string, live?: boolean) => {
+    const params = new URLSearchParams({ trade_date: tradeDate });
+    if (live !== undefined) params.set('live', String(live));
+    return getJson<BrokenTrackerResponse>(`/api/market/broken?${params.toString()}`);
+  },
   getKplAuction: (tradeDate: string, limit = 80) =>
     getJson<KplAuctionResponse>(`/api/market/kpl-auction?trade_date=${encodeURIComponent(tradeDate)}&limit=${limit}`),
   getThemes: (
@@ -76,10 +96,20 @@ export const api = {
     includeSt = false,
     cluster = true,
     sortBy: 'count' | 'amount' = 'count',
-  ) =>
-    getJson<ThemeStrengthResponse>(
-      `/api/market/themes?trade_date=${encodeURIComponent(tradeDate)}&level=${level}&include_st=${includeSt}&cluster=${cluster}&sort_by=${sortBy}&lookback_days=5&limit=25`,
-    ),
+    live?: boolean,
+  ) => {
+    const params = new URLSearchParams({
+      trade_date: tradeDate,
+      level,
+      include_st: String(includeSt),
+      cluster: String(cluster),
+      sort_by: sortBy,
+      lookback_days: '5',
+      limit: '25',
+    });
+    if (live !== undefined) params.set('live', String(live));
+    return getJson<ThemeStrengthResponse>(`/api/market/themes?${params.toString()}`);
+  },
   setEmotionPhase: (tradeDate: string, emotionPhase: string) =>
     sendJson<{ ok: boolean }>('/api/market/emotion-phase', 'POST', {
       trade_date: tradeDate,
@@ -102,10 +132,11 @@ export const api = {
     getJson<IntradayResponse>(
       `/api/chart/intraday/${encodeURIComponent(tsCode)}?trade_date=${encodeURIComponent(tradeDate)}&live=${live}`,
     ),
-  getBatchIntraday: (tsCodes: string[], tradeDate: string) =>
+  getBatchIntraday: (tsCodes: string[], tradeDate: string, live = false) =>
     sendJson<{ trade_date: string; items: IntradayResponse[] }>('/api/chart/intraday/batch', 'POST', {
       ts_codes: tsCodes,
       trade_date: tradeDate,
+      live,
     }),
   getLiveBar: (tsCode: string) =>
     getJson<{ available: boolean; ts_code: string; timestamp?: string; bar: any; quote?: LiveQuote5Level }>(
@@ -171,10 +202,15 @@ export const api = {
     target_position_pct?: number | null;
   }) => sendJson<{ ok: boolean; ts_code: string; name: string }>('/api/review/plans', 'POST', payload),
   deleteTradePlan: (planId: number) => sendJson<{ ok: boolean }>(`/api/review/plans/${planId}`, 'DELETE'),
-  getWatchlistGroups: (tradeDate?: string) =>
-    getJson<{ trade_date: string; groups: WatchlistGroup[] }>(
-      `/api/watchlist/groups${tradeDate ? `?trade_date=${encodeURIComponent(tradeDate)}` : ''}`,
-    ),
+  getWatchlistGroups: (tradeDate?: string, live?: boolean) => {
+    const params = new URLSearchParams();
+    if (tradeDate) params.set('trade_date', tradeDate);
+    if (live !== undefined) params.set('live', String(live));
+    const qs = params.toString();
+    return getJson<{ trade_date: string; is_live?: boolean; live_timestamp?: string; groups: WatchlistGroup[] }>(
+      `/api/watchlist/groups${qs ? `?${qs}` : ''}`,
+    );
+  },
   createWatchlistGroup: (name: string, color = '#F59E0B') =>
     sendJson<{ id: number; name: string }>('/api/watchlist/groups', 'POST', { name, color }),
   deleteWatchlistGroup: (groupId: number) => sendJson<{ ok: boolean }>(`/api/watchlist/groups/${groupId}`, 'DELETE'),
@@ -344,6 +380,8 @@ export const api = {
       end_date: endDate,
     }),
   triggerKplSync: (days = 20) => sendJson<{ job_id: number; status: string }>('/api/system/sync/kpl', 'POST', { days }),
+  triggerFastToday: (tradeDate?: string) =>
+    sendJson<any>('/api/system/pipeline/fast-today', 'POST', { trade_date: tradeDate || null }),
   triggerMainPipeline1535: (tradeDate?: string) =>
     sendJson<{ job_id: number; status: string }>('/api/system/pipeline/main-1535', 'POST', { trade_date: tradeDate || null }),
   triggerDeepPipeline1800: (tradeDate?: string) =>

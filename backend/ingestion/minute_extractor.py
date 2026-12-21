@@ -142,10 +142,12 @@ def _fetch_free_1min_and_cache(ts_code: str, target_date: str) -> Optional[str]:
     tx = _ts_to_prefix_code(ts_code)
     target_ymd = target_date.replace("-", "")
     matched_text: Optional[str] = None
+    sess = requests.Session()
+    sess.trust_env = False
 
     # 1. Primary: Tencent 5-day 1min JSON
     try:
-        resp = requests.get(
+        resp = sess.get(
             f"https://web.ifzq.gtimg.cn/appstock/app/day/query?code={tx}",
             headers={"User-Agent": "Mozilla/5.0"},
             timeout=5,
@@ -201,7 +203,7 @@ def _fetch_free_1min_and_cache(ts_code: str, target_date: str) -> Optional[str]:
     # 2. Backup: Eastmoney 5-day trends2
     try:
         secid = _ts_to_em_secid(ts_code)
-        resp = requests.get(
+        resp = sess.get(
             "https://push2his.eastmoney.com/api/qt/stock/trends2/get",
             params={
                 "secid": secid,
@@ -259,7 +261,9 @@ def _fetch_free_mkline(ts_code: str, period: str, target_dates: List[str]) -> Li
     date_set = set(target_dates)
     out: List[Dict[str, Any]] = []
     try:
-        resp = requests.get(
+        sess = requests.Session()
+        sess.trust_env = False
+        resp = sess.get(
             f"https://ifzq.gtimg.cn/appstock/app/kline/mkline?param={tx},{t_key},,320",
             headers={"User-Agent": "Mozilla/5.0"},
             timeout=5,
@@ -489,21 +493,37 @@ def get_intraday_1min(
 
     source = "local"
     today_iso = datetime.date.today().isoformat()
+    now_hhmm = datetime.datetime.now().strftime("%H:%M")
+    is_live_today = bool(trade_date >= today_iso and "09:15" <= now_hhmm <= "15:02")
+    want_live = bool((force_live and trade_date >= today_iso) or is_live_today)
     points: List[Dict[str, Any]] = []
-    if not (force_live and trade_date >= today_iso):
+    if not want_live:
         raw_text = _read_day_csv_from_local(target_dir, ts_code, trade_date, "1min")
         points = _parse_minute_csv(raw_text, target_date=trade_date) if raw_text else []
 
-    if not points and (allow_remote_fallback or force_live):
+    if not points and (allow_remote_fallback or want_live):
         remote_text = _fetch_free_1min_and_cache(ts_code, trade_date)
         if remote_text:
             points = _parse_minute_csv(remote_text, target_date=trade_date)
-            source = "tencent_live" if (force_live and trade_date >= today_iso) else "tencent_cached"
+            source = "tencent_live" if want_live else "tencent_cached"
 
     if not pre_close and points:
         pre_close = points[0]["open"]
 
     day_micro = _get_day_micro(conn, ts_code, trade_date, bar_row, zt_row, zb_row)
+    # Fill live day_micro fields from intraday points when today's daily_bar is not archived yet
+    if points:
+        if day_micro["open"] is None:
+            day_micro["open"] = points[0]["open"]
+        if day_micro["close"] is None or want_live:
+            day_micro["close"] = points[-1]["close"]
+        if day_micro["pre_close"] is None:
+            day_micro["pre_close"] = pre_close
+        if pre_close and pre_close > 0:
+            if day_micro["pct_chg"] is None or want_live:
+                day_micro["pct_chg"] = round((points[-1]["close"] / pre_close - 1.0) * 100.0, 2)
+            if day_micro["auction_pct"] is None and day_micro["open"]:
+                day_micro["auction_pct"] = round((day_micro["open"] / pre_close - 1.0) * 100.0, 2)
     # Infer opening auction amount from 09:30 minute bar if auction_amount_wan missing
     if day_micro["auction_amount_wan"] is None and points and points[0]["time"] <= "09:31":
         if points[0]["amount"] > 0:

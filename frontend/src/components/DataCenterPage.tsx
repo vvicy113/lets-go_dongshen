@@ -48,6 +48,7 @@ export const DataCenterPage: React.FC<DataCenterPageProps> = ({ onDataRefreshed 
   const [schedStatus, setSchedStatus] = useState<{ enabled: boolean; running: boolean; slots: Array<any> } | null>(null);
 
   const [savingMsg, setSavingMsg] = useState('');
+  const [fastSyncing, setFastSyncing] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string; latency_ms: number } | null>(null);
   const [testing, setTesting] = useState(false);
   const [activeJob, setActiveJob] = useState<{
@@ -149,6 +150,24 @@ export const DataCenterPage: React.FC<DataCenterPageProps> = ({ onDataRefreshed 
       setTestResult({ ok: false, message: String(e), latency_ms: 0 });
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleFastTodaySync = async () => {
+    setFastSyncing(true);
+    setSavingMsg('');
+    try {
+      const res = await api.triggerFastToday();
+      setSavingMsg(
+        `今日(${res.trade_date})秒级补齐完成：指数 ${res.indices ?? 0} · 官方炸板 ${res.zb_rows ?? 0} · 跌停 ${res.dt_rows ?? 0} · 龙虎榜 ${res.lhb_rows ?? 0} (${res.elapsed_seconds}s)`,
+      );
+      loadCoverage();
+      onDataRefreshed();
+      setTimeout(() => setSavingMsg(''), 6000);
+    } catch (e) {
+      setSavingMsg(`今日秒级补齐失败: ${String(e)}`);
+    } finally {
+      setFastSyncing(false);
     }
   };
 
@@ -272,7 +291,21 @@ export const DataCenterPage: React.FC<DataCenterPageProps> = ({ onDataRefreshed 
           <span className="text-[11px] text-slate-400">所有任务均后台异步执行，支持实时进度查看</span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+          <button
+            onClick={handleFastTodaySync}
+            disabled={isRunning || fastSyncing}
+            className="text-left p-3 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/50 disabled:opacity-40 transition"
+          >
+            <div className="text-xs font-semibold text-emerald-200 flex items-center gap-1.5">
+              <Zap className={`w-3.5 h-3.5 ${fastSyncing ? 'animate-spin' : ''}`} />
+              {fastSyncing ? '秒级拉取中...' : '15:05 今日秒级补齐（免Token）'}
+            </div>
+            <div className="text-[11px] text-slate-300 mt-0.5">
+              3秒免费落库今日东财官方涨停/炸板/跌停三池、六大指数与龙虎榜，盘后立即复盘
+            </div>
+          </button>
+
           <button
             onClick={() => startJob(() => api.triggerMainPipeline1535(), '15:35 盘后主归档已启动...')}
             disabled={isRunning || !coverage?.settings.has_tushare_token}
@@ -367,7 +400,7 @@ export const DataCenterPage: React.FC<DataCenterPageProps> = ({ onDataRefreshed 
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
               <Clock className="w-3.5 h-3.5 text-cyan-400" />
-              内置交易日定时静默归档调度器（服务运行时自动触发）
+              状态驱动自动补齐调度器（启动自动检测当日缺口 · 永不漏跑）
             </div>
             <button
               onClick={async () => {
@@ -388,7 +421,7 @@ export const DataCenterPage: React.FC<DataCenterPageProps> = ({ onDataRefreshed 
             </button>
           </div>
           {schedStatus?.slots && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 text-[11px]">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-[11px]">
               {schedStatus.slots.map((s) => (
                 <div key={s.id} className="rounded bg-terminal-surface border border-terminal-border px-2.5 py-1.5">
                   <div className="flex items-center justify-between font-mono">

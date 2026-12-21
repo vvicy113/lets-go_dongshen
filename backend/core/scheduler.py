@@ -1,34 +1,31 @@
 """
-Built-in zero-dependency daily + weekly pipeline scheduler for AlphaReview.
-Automatically runs while the local server is running:
-  - Mon-Fri 09:26: Full-A 09:25 auction burst snapshot
-  - Mon-Fri 17:40: Post-market main archive (catch-up all missing trading days: daily K + adj + limits + weekday fallback ZT + 1min core pool + sentiment)
-  - Mon-Fri 18:15: Post-market deep archive (KPL logic essays + moneyflow + LHB/hot money + 65-stock risk announcements)
-  - Mon-Fri 20:30: Late KPL 5-tag refresh (catches delayed kpl_list auction/broken/zt tags + sentiment recompute)
-  - Sunday  20:00: Weekly authoritative limit-up `.xls` pull from `http://39.98.238.239:8080/share/xEvUltk-`
-                   (PLUS automatic non-blocking startup catch-up if remote file updated while Mac was asleep!)
+State-Driven Daily Auto-Scheduler for AlphaReview (V2.7).
+Never misses a trading day even if the Mac slept or server started late:
+  - >= 09:26 (09:26-09:35): 09:25 Full-A auction burst snapshot
+  - >= 15:05 (catch-up anytime after close if missing): Instant (<3s) Eastmoney official ZT/ZB/DT/LHB archive
+  - >= 15:36 (catch-up anytime after 15:36 if daily_bars < 3000): Full 15:35 Tushare main archive + 1min tape archiver
+  - >= 18:10 (catch-up anytime after 18:10 if LHB/logic missing): Full 18:00 deep archive (logic/moneyflow/LHB/65-stock ann)
+  - >= 20:30 (catch-up anytime after 20:30 if kpl_auction missing): Late KPL 5-tag refresh
 """
 import asyncio
 import datetime
 from typing import Any, Dict, Optional
 
-from backend.core.sentiment import recompute_market_sentiment
 from backend.db.sqlite import db_session, get_connection
 
 
 class DailyAutoScheduler:
     def __init__(self) -> None:
         self._task: Optional[asyncio.Task] = None
-        self._startup_task: Optional[asyncio.Task] = None
         self.running: bool = False
         self.last_runs: Dict[str, str] = {}
         self.last_results: Dict[str, str] = {}
         self.slots = [
-            {"id": "auction_0926", "time": "09:26", "schedule": "交易日", "label": "09:25 全A竞价异动快照"},
-            {"id": "main_1740", "time": "17:40", "schedule": "交易日", "label": "17:40 盘后主归档+缺口自动补齐+1min落盘"},
-            {"id": "deep_1815", "time": "18:15", "schedule": "交易日", "label": "18:15 深度归档 (逻辑/资金/游资/65股扫雷)"},
-            {"id": "kpl_2030", "time": "20:30", "schedule": "交易日", "label": "20:30 开盘啦 5 榜晚间补刷+重算情绪"},
-            {"id": "weekly_zt_sun", "time": "20:00", "schedule": "每周日", "label": "周日 20:00 拉取周度权威涨停库(xEvUltk-)"},
+            {"id": "auction_0926", "time": "09:26", "label": "09:25 全A竞价异动快照"},
+            {"id": "fast_1505", "time": "15:05", "label": "15:05 东财秒级官方三池+龙虎榜落库"},
+            {"id": "main_1536", "time": "15:36", "label": "15:35 盘后主归档 + 1min分时落盘"},
+            {"id": "deep_1810", "time": "18:10", "label": "18:00 深度归档 (逻辑/资金/游资/65股扫雷)"},
+            {"id": "kpl_2030", "time": "20:30", "label": "20:30 开盘啦 5 榜晚间补刷"},
         ]
 
     def start(self) -> None:
@@ -36,80 +33,78 @@ class DailyAutoScheduler:
             return
         self.running = True
         self._task = asyncio.create_task(self._loop())
-        self._startup_task = asyncio.create_task(self._startup_weekly_catchup())
 
     async def stop(self) -> None:
         self.running = False
-        for t in (self._task, self._startup_task):
-            if t and not t.done():
-                t.cancel()
-                try:
-                    await t
-                except asyncio.CancelledError:
-                    pass
+        if self._task and not self._task.done():
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
         self._task = None
-        self._startup_task = None
 
-    def _is_schedule_enabled(self) -> bool:
+    def _is_enabled_and_trading_day(self, today_iso: str) -> bool:
         with db_session() as conn:
             row = conn.execute("SELECT value FROM app_settings WHERE key='auto_schedule_enabled'").fetchone()
-            return (row["value"] != "0") if row else True
-
-    def _is_trading_day(self, today_iso: str) -> bool:
-        with db_session() as conn:
+            if row and row["value"] == "0":
+                return False
             cal = conn.execute("SELECT is_open FROM trade_calendar WHERE cal_date=?", (today_iso,)).fetchone()
             if cal is not None:
                 return int(cal["is_open"]) == 1
         return datetime.date.fromisoformat(today_iso).weekday() < 5
 
-    async def _startup_weekly_catchup(self) -> None:
-        """15s after server boot, silently check if the Sunday weekly share has a newer file and pull it."""
-        await asyncio.sleep(15)
-        if not self.running or not self._is_schedule_enabled():
-            return
-        try:
-            today_iso = datetime.date.today().isoformat()
-            summary = await asyncio.to_thread(self._run_slot_sync, "weekly_zt_sun", today_iso)
-            if "未更新" not in summary:
-                self.last_runs["weekly_zt_sun"] = today_iso
-                self.last_results["weekly_zt_sun"] = f"{today_iso} 启动补齐 ✓ {summary}"
-        except Exception as exc:
-            self.last_results["weekly_zt_sun"] = f"启动检查异常: {exc}"
+    def _needs_catchup(self, slot_id: str, today_iso: str, hhmm: str) -> bool:
+        if self.last_runs.get(slot_id) == today_iso:
+            return False
+        if slot_id == "auction_0926":
+            return "09:26" <= hhmm <= "09:35"
+
+        with db_session() as conn:
+            if slot_id == "fast_1505" and hhmm >= "15:05":
+                zb = conn.execute("SELECT COUNT(*) FROM broken_board_records WHERE trade_date=?", (today_iso,)).fetchone()[0]
+                dt = conn.execute("SELECT COUNT(*) FROM limit_down_records WHERE trade_date=?", (today_iso,)).fetchone()[0]
+                return zb == 0 and dt == 0
+            if slot_id == "main_1536" and hhmm >= "15:36":
+                bars = conn.execute("SELECT COUNT(*) FROM daily_bars WHERE trade_date=?", (today_iso,)).fetchone()[0]
+                return bars < 3000
+            if slot_id == "deep_1810" and hhmm >= "18:10":
+                lhb = conn.execute("SELECT COUNT(*) FROM dragon_tiger_records WHERE trade_date=?", (today_iso,)).fetchone()[0]
+                logic = conn.execute("SELECT COUNT(*) FROM kpl_stock_logic WHERE trade_date=?", (today_iso,)).fetchone()[0]
+                return lhb == 0 or logic == 0
+            if slot_id == "kpl_2030" and hhmm >= "20:30":
+                auc = conn.execute("SELECT COUNT(*) FROM kpl_auction_records WHERE trade_date=?", (today_iso,)).fetchone()[0]
+                return auc == 0
+        return False
 
     def _run_slot_sync(self, slot_id: str, today_iso: str) -> str:
         from backend.core.feed.tencent_feed import fetch_tushare_auction_burst
+        from backend.core.live_market import sync_today_fast_from_eastmoney
         from backend.ingestion.daily_pipeline import (
             run_post_market_deep_pipeline,
             run_post_market_main_pipeline,
         )
         from backend.ingestion.kpl_sync import sync_kpl_day
         from backend.ingestion.tushare_sync import DEFAULT_TUSHARE_URL, TushareClient
-        from backend.ingestion.weekly_zt_share import sync_weekly_zt_share
 
         if slot_id == "auction_0926":
             with db_session() as conn:
                 res = fetch_tushare_auction_burst(conn, today_iso)
                 return f"竞价快照 ok={res.get('ok')} count={res.get('total', 0)}"
-
-        if slot_id == "main_1740":
-            # target_date=None automatically catches up ALL missing trading days since MAX(daily_bars)
-            res = run_post_market_main_pipeline(target_date=None)
-            try:
-                from backend.core.automation import run_post_market_automations
-                run_post_market_automations(trade_date=None, lookback_days=5, backfill_recent_days=1)
-            except Exception:
-                pass
-            return f"日K {res.get('daily_rows', 0)} · 分时 {res.get('minutes_archived', 0)} · 自动分组已更新"
-
-        if slot_id == "deep_1815":
+        if slot_id == "fast_1505":
+            with db_session() as conn:
+                res = sync_today_fast_from_eastmoney(conn, today_iso)
+                return f"炸板 {res.get('zb_rows', 0)} · 跌停 {res.get('dt_rows', 0)} · 龙虎榜 {res.get('lhb_rows', 0)}"
+        if slot_id == "main_1536":
+            res = run_post_market_main_pipeline(target_date=today_iso)
+            with db_session() as conn:
+                fast = sync_today_fast_from_eastmoney(conn, today_iso)
+            return f"日K {res.get('daily_rows', 0)} · 炸板 {fast.get('zb_rows', 0)} · 分时 {res.get('minutes_archived', 0)}"
+        if slot_id == "deep_1810":
             res = run_post_market_deep_pipeline(target_date=today_iso)
-            try:
-                from backend.core.automation import run_post_market_automations
-                run_post_market_automations(trade_date=today_iso, lookback_days=5, backfill_recent_days=1)
-            except Exception:
-                pass
-            return f"逻辑 {res.get('kpl_logic_rows', 0)} · 公告 {res.get('announcements', {}).get('records', 0)} · 作战池/草稿已更新"
-
+            with db_session() as conn:
+                fast = sync_today_fast_from_eastmoney(conn, today_iso)
+            return f"逻辑 {res.get('kpl_logic_rows', 0)} · 龙虎榜 {max(res.get('lhb', {}).get('top_list', 0), fast.get('lhb_rows', 0))}"
         if slot_id == "kpl_2030":
             conn = get_connection()
             try:
@@ -119,80 +114,45 @@ class DailyAutoScheduler:
                     return "跳过(无Token)"
                 cli = TushareClient(token=tok, http_url=cfg.get("tushare_http_url", DEFAULT_TUSHARE_URL))
                 res = sync_kpl_day(conn, cli, today_iso, sync_concepts=True)
-                recompute_market_sentiment(conn)
                 return f"补刷竞价 {res.get('auction_rows', 0)} · 炸板 {res.get('zb_enriched', 0)}"
             finally:
                 conn.close()
-
-        if slot_id == "weekly_zt_sun":
-            res = sync_weekly_zt_share(force=False, recompute_sentiment=True)
-            if res.get("skipped"):
-                return f"未更新 ({res.get('file', '')})"
-            try:
-                from backend.core.automation import run_post_market_automations
-                run_post_market_automations(trade_date=res.get("max_date"), lookback_days=5, backfill_recent_days=5)
-            except Exception:
-                pass
-            return f"{res.get('file', '')} 入库 {res.get('rows_upserted', 0)}条 至 {res.get('max_date', '')} · 周度分组已校准"
-
         return "noop"
 
     async def _loop(self) -> None:
+        # Short initial delay so server startup stays instantaneous, then check immediately for catch-up!
+        await asyncio.sleep(3)
         while self.running:
             try:
                 now = datetime.datetime.now()
                 today_iso = now.date().isoformat()
                 hhmm = now.strftime("%H:%M")
-                is_sunday = now.weekday() == 6
-
-                if self._is_schedule_enabled():
-                    is_open = self._is_trading_day(today_iso)
+                if self._is_enabled_and_trading_day(today_iso):
                     for slot in self.slots:
                         sid = slot["id"]
-                        is_weekly_slot = sid == "weekly_zt_sun"
-                        if is_weekly_slot and not is_sunday:
-                            continue
-                        if not is_weekly_slot and not is_open:
-                            continue
-                        end_min = int(slot["time"][3:]) + 4
-                        end_hhmm = f"{slot['time'][:3]}{min(59, end_min):02d}"
-                        if slot["time"] <= hhmm <= end_hhmm:
-                            if self.last_runs.get(sid) != today_iso:
-                                self.last_runs[sid] = today_iso
-                                try:
-                                    summary = await asyncio.to_thread(self._run_slot_sync, sid, today_iso)
-                                    self.last_results[sid] = f"{today_iso} {hhmm} ✓ {summary}"
-                                except Exception as exc:
-                                    self.last_results[sid] = f"{today_iso} {hhmm} ✗ {exc}"
-                # Lightweight ledger watch-folder check (auto-imports any dropped CSV/XLS statements)
-                try:
-                    from backend.ingestion.ledger_inbox import get_inbox_status, scan_ledger_inbox
-
-                    if get_inbox_status().get("pending_count", 0) > 0:
-                        def _do_inbox():
-                            with db_session() as c:
-                                return scan_ledger_inbox(c)
-                        await asyncio.to_thread(_do_inbox)
-                except Exception:
-                    pass
+                        if self._needs_catchup(sid, today_iso, hhmm):
+                            self.last_runs[sid] = today_iso
+                            try:
+                                summary = await asyncio.to_thread(self._run_slot_sync, sid, today_iso)
+                                self.last_results[sid] = f"{today_iso} {hhmm} ✓ {summary}"
+                            except Exception as exc:
+                                self.last_results[sid] = f"{today_iso} {hhmm} ✗ {exc}"
             except Exception:
                 pass
-            await asyncio.sleep(30)
+            await asyncio.sleep(60)
 
     def get_status(self) -> Dict[str, Any]:
         with db_session() as conn:
-            cfg = dict(conn.execute("SELECT key, value FROM app_settings").fetchall())
-        enabled = cfg.get("auto_schedule_enabled", "1") != "0"
-        last_zt_at = cfg.get("weekly_zt_last_sync_at", "")
+            row = conn.execute("SELECT value FROM app_settings WHERE key='auto_schedule_enabled'").fetchone()
+            enabled = (row["value"] != "0") if row else True
         return {
             "enabled": enabled,
             "running": self.running,
             "slots": [
                 {
                     **s,
-                    "last_run_date": self.last_runs.get(s["id"]) or (last_zt_at[:10] if s["id"] == "weekly_zt_sun" else ""),
-                    "last_result": self.last_results.get(s["id"])
-                    or (f"上次同步 {last_zt_at}" if (s["id"] == "weekly_zt_sun" and last_zt_at) else "待触发"),
+                    "last_run_date": self.last_runs.get(s["id"], ""),
+                    "last_result": self.last_results.get(s["id"], "待触发"),
                 }
                 for s in self.slots
             ],

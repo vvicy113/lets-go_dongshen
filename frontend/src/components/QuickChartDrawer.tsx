@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   BookOpen,
@@ -13,6 +13,7 @@ import {
 import { api } from '../api/client';
 import type {
   IntradayResponse,
+  KlineBar,
   LiveQuote5Level,
   MinuteBarsResponse,
   QueueItem,
@@ -39,6 +40,7 @@ interface QuickChartDrawerProps {
   tradeDate: string;
   nextDate: string | null;
   spoilerFree: boolean;
+  isTodayLive?: boolean;
   onSelectStock: (tsCode: string) => void;
   onClose: () => void;
   onOpenFullWorkbench: (tsCode: string) => void;
@@ -54,6 +56,7 @@ export const QuickChartDrawer: React.FC<QuickChartDrawerProps> = ({
   tradeDate,
   nextDate,
   spoilerFree,
+  isTodayLive = false,
   onSelectStock,
   onClose,
   onOpenFullWorkbench,
@@ -65,6 +68,7 @@ export const QuickChartDrawer: React.FC<QuickChartDrawerProps> = ({
   const [intraday, setIntraday] = useState<IntradayResponse | null>(null);
   const [minuteData, setMinuteData] = useState<MinuteBarsResponse | null>(null);
   const [liveQuote, setLiveQuote] = useState<LiveQuote5Level | null>(null);
+  const [liveBar, setLiveBar] = useState<KlineBar | null>(null);
   const [loading, setLoading] = useState(false);
 
   const [period, setPeriod] = useState<DrawerPeriod>('daily');
@@ -96,32 +100,77 @@ export const QuickChartDrawer: React.FC<QuickChartDrawerProps> = ({
   useEffect(() => {
     if (!tsCode || spoilerFree) {
       setLiveQuote(null);
+      setLiveBar(null);
       return;
     }
     let alive = true;
-    api
-      .getLiveBar(tsCode)
-      .then((res) => {
-        if (alive && res.quote) setLiveQuote(res.quote);
-      })
-      .catch(() => {});
+    const pull = () => {
+      api
+        .getLiveBar(tsCode)
+        .then((res) => {
+          if (!alive) return;
+          if (res.quote) setLiveQuote(res.quote);
+          if (isTodayLive && res.available && res.bar) {
+            setLiveBar({
+              ...res.bar,
+              ma5: null,
+              ma10: null,
+              ma20: null,
+              ma60: null,
+              boll_mid: null,
+              boll_upper: null,
+              boll_lower: null,
+              macd_dif: 0,
+              macd_dea: 0,
+              macd_hist: 0,
+            });
+          } else {
+            setLiveBar(null);
+          }
+        })
+        .catch(() => {});
+    };
+    pull();
+    if (!isTodayLive) {
+      return () => {
+        alive = false;
+      };
+    }
+    const timer = setInterval(() => {
+      pull();
+      if (period === 'intraday' && tradeDate) {
+        api.getIntraday(tsCode, tradeDate, true).then((r) => alive && r.available && setIntraday(r)).catch(() => {});
+      }
+    }, 5000);
     return () => {
       alive = false;
+      clearInterval(timer);
     };
-  }, [tsCode, spoilerFree]);
+  }, [tsCode, spoilerFree, isTodayLive, period, tradeDate]);
 
   useEffect(() => {
     if (!tsCode || !tradeDate) return;
     let alive = true;
     if (period === 'intraday') {
-      api.getIntraday(tsCode, tradeDate).then((r) => alive && setIntraday(r));
+      api.getIntraday(tsCode, tradeDate, Boolean(isTodayLive && !spoilerFree)).then((r) => alive && setIntraday(r));
     } else if (period === '5min' || period === '15min') {
       api.getMinutes(tsCode, tradeDate, period, 5).then((r) => alive && setMinuteData(r));
     }
     return () => {
       alive = false;
     };
-  }, [tsCode, tradeDate, period]);
+  }, [tsCode, tradeDate, period, isTodayLive, spoilerFree]);
+
+  const effectiveBars = useMemo(() => {
+    const base = bundle?.bars || [];
+    if (!isTodayLive || spoilerFree || !liveBar || period === 'weekly' || base.length === 0) return base;
+    const last = base[base.length - 1];
+    if (liveBar.trade_date < last.trade_date) return base;
+    if (liveBar.trade_date === last.trade_date) {
+      return [...base.slice(0, -1), { ...last, ...liveBar }];
+    }
+    return [...base, liveBar];
+  }, [bundle, isTodayLive, spoilerFree, liveBar, period]);
 
   useEffect(() => {
     if (!tsCode) return;
@@ -144,7 +193,7 @@ export const QuickChartDrawer: React.FC<QuickChartDrawerProps> = ({
 
   if (!tsCode) return null;
 
-  const lastBar = bundle?.bars[bundle.bars.length - 1];
+  const lastBar = effectiveBars[effectiveBars.length - 1];
   const boardBadge = bundle ? boardBadgeMeta(bundle.stock.board, bundle.stock.is_st) : null;
 
   return (
@@ -318,7 +367,7 @@ export const QuickChartDrawer: React.FC<QuickChartDrawerProps> = ({
         ) : (
           bundle && (
             <KlineChartCanvas
-              bars={bundle.bars}
+              bars={effectiveBars}
               ztMarkers={bundle.zt_markers}
               tradeMarkers={bundle.trade_markers}
               showMA={showMA}

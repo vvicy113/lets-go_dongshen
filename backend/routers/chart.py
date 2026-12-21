@@ -39,6 +39,7 @@ def api_stock_intraday(
 class BatchIntradayReq(BaseModel):
     ts_codes: List[str]
     trade_date: str
+    live: bool = False
 
 
 @router.post("/intraday/batch")
@@ -58,7 +59,7 @@ def api_batch_intraday(req: BatchIntradayReq):
         )
         items = []
         for c in codes:
-            data = get_intraday_1min(conn, ts_code=c, trade_date=req.trade_date)
+            data = get_intraday_1min(conn, ts_code=c, trade_date=req.trade_date, force_live=req.live)
             data["name"] = name_map.get(c, c)
             items.append(data)
     return {"trade_date": req.trade_date, "items": items}
@@ -70,18 +71,19 @@ def api_live_bar(ts_code: str):
     code = ts_code.strip().upper()
     snap = fetch_tencent_batch([code])
     q = snap["quotes"][0] if snap["quotes"] else None
-    if not q or not q.get("price") or not q.get("open"):
+    if not q or not q.get("price"):
         return {"available": False, "ts_code": code, "bar": None}
     q_date = q.get("quote_date") or datetime.date.today().isoformat()
+    eff_open = q.get("open") or q["price"]
     return {
         "available": True,
         "ts_code": code,
         "timestamp": snap["timestamp"],
         "bar": {
             "trade_date": q_date,
-            "open": q["open"],
-            "high": q["high"] or max(q["open"], q["price"]),
-            "low": q["low"] or min(q["open"], q["price"]),
+            "open": eff_open,
+            "high": q["high"] or max(eff_open, q["price"]),
+            "low": q["low"] or min(eff_open, q["price"]),
             "close": q["price"],
             "pre_close": q["pre_close"],
             "pct_chg": q["pct_chg"],

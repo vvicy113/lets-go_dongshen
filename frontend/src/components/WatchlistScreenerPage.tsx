@@ -22,6 +22,8 @@ import { fmtPct, pctColorClass } from '../utils/format';
 
 interface WatchlistScreenerPageProps {
   tradeDate: string;
+  isLiveMode?: boolean;
+  isLiveSession?: boolean;
   onOpenStock: (tsCode: string, queue: QueueItem[], title: string) => void;
   onOpenConcept?: (conceptName: string) => void;
   onSendToRadar?: (title: string, codes: string[]) => void;
@@ -29,6 +31,8 @@ interface WatchlistScreenerPageProps {
 
 export const WatchlistScreenerPage: React.FC<WatchlistScreenerPageProps> = ({
   tradeDate,
+  isLiveMode = false,
+  isLiveSession = false,
   onOpenStock,
   onOpenConcept,
   onSendToRadar,
@@ -37,6 +41,8 @@ export const WatchlistScreenerPage: React.FC<WatchlistScreenerPageProps> = ({
 
   // Watchlist state
   const [groups, setGroups] = useState<WatchlistGroup[]>([]);
+  const [isLiveQuotes, setIsLiveQuotes] = useState(false);
+  const [liveTs, setLiveTs] = useState('');
   const [activeGroupId, setActiveGroupId] = useState<number | null>(null);
   const [newGroupName, setNewGroupName] = useState('');
   const [addCode, setAddCode] = useState('');
@@ -60,8 +66,10 @@ export const WatchlistScreenerPage: React.FC<WatchlistScreenerPageProps> = ({
   const [screening, setScreening] = useState(false);
 
   const loadGroups = () => {
-    api.getWatchlistGroups(tradeDate).then((r) => {
+    api.getWatchlistGroups(tradeDate, isLiveMode).then((r) => {
       setGroups(r.groups);
+      setIsLiveQuotes(Boolean(r.is_live));
+      setLiveTs(r.live_timestamp || '');
       if (r.groups.length > 0 && (activeGroupId === null || !r.groups.some((g) => g.id === activeGroupId))) {
         const firstNonEmpty =
           r.groups.find((g) => g.group_type === 'concept_cluster' && g.count > 0) ||
@@ -106,7 +114,16 @@ export const WatchlistScreenerPage: React.FC<WatchlistScreenerPageProps> = ({
 
   useEffect(() => {
     loadGroups();
-  }, [tradeDate]);
+  }, [tradeDate, isLiveMode]);
+
+  // Auto-refresh watchlist live quotes every 10s during live trading session
+  useEffect(() => {
+    if (!isLiveMode || !isLiveSession || subTab !== 'watchlist') return;
+    const timer = setInterval(() => {
+      loadGroups();
+    }, 10000);
+    return () => clearInterval(timer);
+  }, [tradeDate, isLiveMode, isLiveSession, subTab]);
 
   useEffect(() => {
     api.getScreenerPresets().then((r) => setPresets(r.presets));
@@ -211,6 +228,12 @@ export const WatchlistScreenerPage: React.FC<WatchlistScreenerPageProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 ${runningAuto ? 'animate-spin' : ''}`} />
             刷新全部自动分组
           </button>
+          {isLiveQuotes && (
+            <span className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-1 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40">
+              <Radio className="w-3 h-3 animate-pulse" />
+              实时行情 {liveTs || ''}
+            </span>
+          )}
           <span className="text-xs font-mono text-slate-500">基准日：{tradeDate}</span>
         </div>
       </div>
@@ -528,7 +551,7 @@ export const WatchlistScreenerPage: React.FC<WatchlistScreenerPageProps> = ({
                   <tr>
                     <th className="py-2 px-3">标的</th>
                     <th className="py-2 px-3">状态</th>
-                    <th className="py-2 px-3 text-right">收盘价</th>
+                    <th className="py-2 px-3 text-right">{isLiveQuotes ? '现价(实时)' : '收盘价'}</th>
                     <th className="py-2 px-3 text-right">当日涨跌</th>
                     <th className="py-2 px-3 text-right">入池日/价</th>
                     <th className="py-2 px-3 text-right">入池后累计</th>

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Flame, TrendingDown, TrendingUp } from 'lucide-react';
+import { Flame, Radio, TrendingDown, TrendingUp } from 'lucide-react';
 import type { DailyOverview } from '../types/market';
 import {
   EMOTION_PHASES,
@@ -49,16 +49,29 @@ export const SentimentKpiStrip: React.FC<SentimentKpiStripProps> = ({
     <section className="space-y-2">
       {/* Compact Major Indices Bar */}
       {overview.indices && overview.indices.length > 0 && (
-        <div className="rounded-lg bg-terminal-surface/90 border border-terminal-border px-3 py-1.5 flex items-center gap-4 overflow-x-auto text-xs font-mono tabular-nums">
-          {overview.indices.map((idx) => (
-            <div key={idx.ts_code} className="flex items-center gap-1.5 shrink-0">
-              <span className="text-slate-400 font-sans text-[11px]">{idx.name}</span>
-              <span className={`font-semibold ${pctColorClass(idx.pct_chg)}`}>{idx.close.toFixed(2)}</span>
-              <span className={`text-[11px] font-semibold ${pctColorClass(idx.pct_chg)}`}>
-                {fmtPct(idx.pct_chg)}
+        <div className="rounded-lg bg-terminal-surface/90 border border-terminal-border px-3 py-1.5 flex items-center justify-between gap-3 text-xs font-mono tabular-nums">
+          <div className="flex items-center gap-3 overflow-x-auto min-w-0">
+            {overview.indices.map((idx) => (
+              <div key={idx.ts_code} className="flex items-center gap-1 shrink-0 whitespace-nowrap">
+                <span className="text-slate-400 font-sans text-[11px]">{idx.name}</span>
+                <span className={`font-semibold ${pctColorClass(idx.pct_chg)}`}>{idx.close.toFixed(2)}</span>
+                <span className={`text-[11px] font-semibold ${pctColorClass(idx.pct_chg)}`}>
+                  {fmtPct(idx.pct_chg)}
+                </span>
+              </div>
+            ))}
+          </div>
+          {overview.is_live && (
+            <div className="flex items-center gap-1 shrink-0 whitespace-nowrap text-[11px] font-sans px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/40">
+              <Radio className="w-3 h-3 animate-pulse text-emerald-400 shrink-0" />
+              <span className="font-semibold">
+                {overview.market_phase === 'trading' || overview.market_phase === 'auction'
+                  ? '盘中实时'
+                  : '实时快照'}
               </span>
+              {overview.live_timestamp && <span className="font-mono text-[10px]">{overview.live_timestamp}</span>}
             </div>
-          ))}
+          )}
         </div>
       )}
 
@@ -73,12 +86,21 @@ export const SentimentKpiStrip: React.FC<SentimentKpiStripProps> = ({
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-6 gap-2.5">
         {/* Card 1: Market Breadth & Turnover */}
         <div className="rounded-xl bg-terminal-surface border border-terminal-border p-3 flex flex-col justify-between">
-          <div className="flex items-center justify-between text-[11px] text-slate-400">
-            <span>全A成交额 / 涨跌比</span>
-            {overview.amount_delta != null && (
-              <span className={`font-mono font-medium ${pctColorClass(overview.amount_delta)}`}>
-                {fmtDeltaYi(overview.amount_delta)}
+          <div className="flex items-center justify-between text-[11px] text-slate-400 gap-1">
+            <span className="truncate">{overview.is_live ? '实时成交额 / 涨跌' : '全A成交额 / 涨跌比'}</span>
+            {overview.projected_amount != null && overview.projected_amount > overview.total_amount ? (
+              <span
+                className="font-mono font-medium text-amber-300 whitespace-nowrap"
+                title="基于A股盘中U型量能曲线推算的全天预测成交额"
+              >
+                预估{fmtAmountFromYuan(overview.projected_amount)}
               </span>
+            ) : (
+              overview.amount_delta != null && (
+                <span className={`font-mono font-medium whitespace-nowrap ${pctColorClass(overview.amount_delta)}`}>
+                  {fmtDeltaYi(overview.amount_delta)}
+                </span>
+              )
             )}
           </div>
           <div className="mt-1 flex items-baseline justify-between gap-2">

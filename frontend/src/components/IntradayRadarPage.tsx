@@ -18,6 +18,7 @@ import { fmtPct, pctColorClass } from '../utils/format';
 
 interface IntradayRadarPageProps {
   tradeDate: string;
+  isLiveSession?: boolean;
   onOpenStock: (tsCode: string, queue: QueueItem[], title: string) => void;
   customPool?: { title: string; codes: string[] } | null;
   onClearCustomPool?: () => void;
@@ -43,6 +44,7 @@ function playAlertBeep(urgent = false) {
 
 export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
   tradeDate,
+  isLiveSession = false,
   onOpenStock,
   customPool,
   onClearCustomPool,
@@ -109,9 +111,17 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
     }
   };
 
+  const autoStartedRef = useRef(false);
+
   useEffect(() => {
     loadRulesAndEvents();
     fetchSnapshot();
+    if (isLiveSession && !autoStartedRef.current && !wsRef.current) {
+      autoStartedRef.current = true;
+      setTimeout(() => {
+        if (!wsRef.current) toggleLiveStream();
+      }, 250);
+    }
     return () => {
       if (wsRef.current) {
         try {
@@ -121,7 +131,7 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
         wsRef.current = null;
       }
     };
-  }, [customPool]);
+  }, [customPool, isLiveSession]);
 
   const toggleDesktopNotify = async () => {
     if (!desktopNotify && 'Notification' in window && Notification.permission === 'default') {

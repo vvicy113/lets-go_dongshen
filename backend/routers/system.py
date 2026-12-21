@@ -324,6 +324,23 @@ def api_trigger_archive_minutes(req: PipelineDayRequest, background_tasks: Backg
     return {"job_id": job_id, "status": "queued"}
 
 
+@router.post("/pipeline/fast-today")
+def api_fast_sync_today(req: PipelineDayRequest):
+    """Instant (<3s) synchronous Eastmoney archive of today's official ZT/ZB/DT pools + indices + LHB."""
+    import datetime
+    from backend.core.automation import run_post_market_automations
+    from backend.core.live_market import sync_today_fast_from_eastmoney
+
+    with db_session() as conn:
+        d = req.trade_date or datetime.date.today().isoformat()
+        res = sync_today_fast_from_eastmoney(conn, d)
+    try:
+        run_post_market_automations(trade_date=d, backfill_recent_days=1)
+    except Exception:
+        pass
+    return {"ok": True, "trade_date": d, **res}
+
+
 class WeeklyZtShareRequest(BaseModel):
     share_url: Optional[str] = None
     force: bool = False
