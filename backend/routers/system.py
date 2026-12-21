@@ -65,7 +65,16 @@ def _create_job(job_type: str, init_msg: str) -> int:
 
 @router.get("/health")
 def api_health():
-    return {"status": "ok", "app": "AlphaReview", "stage": "V2.5-FULL"}
+    from backend.config import STORAGE_DIR
+
+    release = None
+    rel_file = STORAGE_DIR / "deploy" / "current_release.json"
+    if rel_file.exists():
+        try:
+            release = json.loads(rel_file.read_text(encoding="utf-8"))
+        except Exception:
+            release = None
+    return {"status": "ok", "app": "AlphaReview", "stage": "V2.6-FULL", "release": release}
 
 
 @router.get("/coverage")

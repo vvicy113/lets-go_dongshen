@@ -1,4 +1,5 @@
-"""FastAPI entrypoint for AlphaReview (V1 -> V2.5 Full Suite + V3 Execution Hook)."""
+"""FastAPI entrypoint for AlphaReview (V1 -> V2.6 Full Suite + V3 Execution Hook)."""
+import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -44,7 +45,8 @@ async def on_startup() -> None:
             rebuild_concept_index(conn, force=False)
     except Exception:
         pass
-    auto_scheduler.start()
+    if os.environ.get("ALPHAREVIEW_DISABLE_SCHEDULER", "0") != "1":
+        auto_scheduler.start()
 
 
 @app.on_event("shutdown")
