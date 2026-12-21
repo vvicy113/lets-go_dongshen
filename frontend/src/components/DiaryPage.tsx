@@ -161,7 +161,7 @@ export const DiaryPage: React.FC<DiaryPageProps> = ({
   }));
 
   return (
-    <div className="max-w-[1720px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-3 min-h-[680px]">
+    <div className="max-w-[2460px] mx-auto grid grid-cols-1 lg:grid-cols-12 gap-3 min-h-[680px]">
       {/* Left: Searchable History */}
       <div className="lg:col-span-3 rounded-xl bg-terminal-surface border border-terminal-border flex flex-col overflow-hidden max-h-[calc(100vh-88px)]">
         <div className="p-3 border-b border-terminal-border space-y-2">

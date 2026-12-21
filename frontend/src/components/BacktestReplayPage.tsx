@@ -353,7 +353,7 @@ export const BacktestReplayPage: React.FC<BacktestReplayPageProps> = ({
   const currentStrat = strategies.find((s) => s.id === strategyId);
 
   return (
-    <div className="max-w-[1720px] mx-auto space-y-3">
+    <div className="max-w-[2460px] mx-auto space-y-3">
       {/* Header & Mode Switch */}
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div>

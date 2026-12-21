@@ -501,6 +501,53 @@ export interface ConceptMembersResponse {
   items: ConceptMemberItem[];
 }
 
+export interface ConceptPeriodZtItem {
+  ts_code: string;
+  name: string;
+  board_type: string;
+  industry: string;
+  circ_mv: number | null;
+  zt_count: number;
+  zb_count: number;
+  max_lianban: number;
+  today_lianban: number;
+  is_today_zt: boolean;
+  is_today_broken: boolean;
+  latest_zt_date: string;
+  first_zt_date: string;
+  zt_dates: string[];
+  zb_dates: string[];
+  latest_reason: string;
+  latest_seal_amount: number | null;
+  latest_first_seal_hhmm: string;
+  latest_close: number | null;
+  latest_pct_chg: number | null;
+  latest_amount_yi: number | null;
+  echelon_tag: string;
+}
+
+export interface ConceptPeriodZtTier {
+  key: string;
+  label: string;
+  count: number;
+  stocks: ConceptPeriodZtItem[];
+}
+
+export interface ConceptPeriodZtResponse {
+  concept_name: string;
+  matched_name: string;
+  start_date: string;
+  end_date: string;
+  trading_days: number;
+  total: number;
+  zt_only_total: number;
+  broken_only_total: number;
+  today_zt_total?: number;
+  max_board?: number;
+  tiers: ConceptPeriodZtTier[];
+  items: ConceptPeriodZtItem[];
+}
+
 export interface OrderBookLevel {
   level: number;
   price: number;

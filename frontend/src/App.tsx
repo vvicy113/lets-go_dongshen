@@ -4,6 +4,7 @@ import { AiAssistantPage } from './components/AiAssistantPage';
 import { BacktestReplayPage } from './components/BacktestReplayPage';
 import { ChartWorkbench } from './components/ChartWorkbench';
 import { ConceptMembersDrawer } from './components/ConceptMembersDrawer';
+import { ConceptZtImportModal } from './components/ConceptZtImportModal';
 import { DataCenterPage } from './components/DataCenterPage';
 import { DiaryPage } from './components/DiaryPage';
 import { IntradayRadarPage } from './components/IntradayRadarPage';
@@ -17,6 +18,7 @@ import { Sidebar, type NavTab } from './components/Sidebar';
 import { ThemeStrengthPanel } from './components/ThemeStrengthPanel';
 import { TopBar } from './components/TopBar';
 import { WatchlistScreenerPage } from './components/WatchlistScreenerPage';
+import { useDisplayScale } from './hooks/useDisplayScale';
 import { useNavHistory } from './hooks/useNavHistory';
 import type {
   BrokenTrackerResponse,
@@ -72,6 +74,15 @@ export default function App() {
   const [queueTitle, setQueueTitle] = useState<string>('当日涨停梯队');
   const [activeConcept, setActiveConcept] = useState<string | null>(null);
   const [radarCustomPool, setRadarCustomPool] = useState<{ title: string; codes: string[] } | null>(null);
+  const [periodImportModal, setPeriodImportModal] = useState<{ open: boolean; concept: string }>({
+    open: false,
+    concept: '',
+  });
+  const [watchlistFocusGroupId, setWatchlistFocusGroupId] = useState<number | null>(null);
+  const [watchlistRefreshKey, setWatchlistRefreshKey] = useState<number>(0);
+
+  // 27-inch responsive display scale controller
+  const displayScale = useDisplayScale();
 
   const TAB_LABELS: Record<NavTab, string> = {
     overview: '每日复盘',
@@ -407,6 +418,9 @@ export default function App() {
         onToggleLiveMode={handleToggleLiveMode}
         onChangeAutoRefresh={setAutoRefreshSec}
         onManualRefresh={handleManualRefresh}
+        displayScaleMode={displayScale.mode}
+        displayScalePct={displayScale.scalePct}
+        onChangeDisplayScale={displayScale.setMode}
         navEntries={navHistory.entries}
         navCursor={navHistory.cursor}
         canGoBack={navHistory.canGoBack}
@@ -431,9 +445,9 @@ export default function App() {
           }}
         />
 
-        <main className="flex-1 overflow-y-auto p-3.5 lg:p-4">
+        <main className="flex-1 overflow-y-auto p-3.5 lg:p-4 2xl:p-5">
           {activeTab === 'overview' && (
-            <div className="max-w-[1720px] mx-auto space-y-3">
+            <div className="max-w-[2460px] mx-auto space-y-3">
               {overview ? (
                 <SentimentKpiStrip
                   overview={overview}
@@ -458,6 +472,12 @@ export default function App() {
                     ladder={ladder}
                     broken={broken}
                     kplAuction={kplAuction}
+                    themes={themes}
+                    themeLevel={themeLevel}
+                    onChangeThemeLevel={(lvl) => {
+                      setThemeLevel(lvl);
+                      setSelectedTheme(null);
+                    }}
                     selectedTheme={selectedTheme}
                     onClearTheme={() => setSelectedTheme(null)}
                     includeSt={includeSt}
@@ -470,7 +490,9 @@ export default function App() {
                     onChangeSortBy={setSortBy}
                     activeStockCode={drawerStock}
                     onPickStock={handlePickFromOverview}
+                    onOpenWorkbenchQueue={handleOpenInWorkbench}
                     onOpenConcept={handleOpenConceptWithTrail}
+                    onOpenPeriodImport={(cname) => setPeriodImportModal({ open: true, concept: cname })}
                   />
                 </div>
                 <div className="xl:col-span-4">
@@ -490,6 +512,7 @@ export default function App() {
                     onSelectLeader={(code, name) => handleGlobalSearchSelect(code, name)}
                     onCompareThemeIntraday={handleCompareThemeIntraday}
                     onOpenConcept={handleOpenConceptWithTrail}
+                    onOpenPeriodImport={(cname) => setPeriodImportModal({ open: true, concept: cname })}
                   />
                 </div>
               </div>
@@ -497,7 +520,7 @@ export default function App() {
           )}
 
           {activeTab === 'chart' && (
-            <div className="max-w-[1720px] mx-auto h-full">
+            <div className="max-w-[2460px] mx-auto h-full">
               <ChartWorkbench
                 tsCode={workbenchStock || ladder?.items[0]?.ts_code || '002931.SZ'}
                 queue={stockQueue}
@@ -539,9 +562,12 @@ export default function App() {
               tradeDate={tradeDate}
               isLiveMode={effectiveLive}
               isLiveSession={Boolean(session?.is_live_session)}
+              focusGroupId={watchlistFocusGroupId}
+              refreshKey={watchlistRefreshKey}
               onOpenStock={handleOpenInWorkbench}
               onOpenConcept={handleOpenConceptWithTrail}
               onSendToRadar={handleSendGroupToRadar}
+              onOpenPeriodImport={(cname) => setPeriodImportModal({ open: true, concept: cname || '' })}
             />
           )}
 
@@ -617,6 +643,25 @@ export default function App() {
         defaultLive={effectiveLive}
         onChangeConcept={handleOpenConceptWithTrail}
         onClose={handleCloseConceptWithTrail}
+        onSelectStock={handleOpenInWorkbench}
+        onOpenPeriodImport={(cname) => setPeriodImportModal({ open: true, concept: cname })}
+      />
+
+      {/* Period Concept / Sector Limit-Up -> Watchlist Group Import Modal */}
+      <ConceptZtImportModal
+        open={periodImportModal.open}
+        initialConcept={periodImportModal.concept}
+        tradeDate={tradeDate}
+        hotThemes={(themes?.themes || []).slice(0, 8).map((t) => t.theme_name)}
+        onClose={() => setPeriodImportModal((prev) => ({ ...prev, open: false }))}
+        onImported={() => setWatchlistRefreshKey((k) => k + 1)}
+        onJumpWatchlist={(groupId) => {
+          setWatchlistFocusGroupId(groupId);
+          setWatchlistRefreshKey((k) => k + 1);
+          setDrawerStock(null);
+          setActiveConcept(null);
+          setActiveTab('watchlist');
+        }}
         onSelectStock={handleOpenInWorkbench}
       />
     </div>

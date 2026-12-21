@@ -314,12 +314,44 @@ def search_concepts(
             }
         )
 
+    # Also include clustered master themes (e.g. "AI与算力", "机器人产业链") for quick period queries
+    from backend.core.market_repo import THEME_CLUSTER_RULES
+
+    for gname, kws in THEME_CLUSTER_RULES:
+        if q_clean and q_clean.lower() not in gname.lower() and not any(q_clean.lower() in kw.lower() for kw in kws):
+            continue
+        c_members: Set[str] = set()
+        for cn, info in by_name.items():
+            if any(kw.lower() in cn.lower() for kw in kws):
+                c_members.update(info["members"])
+        if not c_members and q_clean:
+            like_clauses = " OR ".join("concept_name LIKE ?" for _ in kws)
+            c_members = {
+                r[0]
+                for r in conn.execute(
+                    f"SELECT DISTINCT ts_code FROM stock_concept_index WHERE {like_clauses}",
+                    [f"%{kw}%" for kw in kws],
+                ).fetchall()
+            }
+        zt_cnt = sum(1 for m in c_members if m in zt_set)
+        if zt_cnt > 0 or q_clean:
+            ranked.append(
+                {
+                    "concept_name": gname,
+                    "source": "cluster",
+                    "sources": ["cluster"],
+                    "member_count": len(c_members),
+                    "zt_count": zt_cnt,
+                    "is_noise": False,
+                }
+            )
+
     ranked.sort(
         key=lambda x: (
             0 if (q_clean and x["concept_name"] == q_clean) else 1,
             1 if x["is_noise"] else 0,
             -x["zt_count"],
-            0 if x["source"] == "kpl" else 1,
+            0 if x["source"] in ("cluster", "kpl") else 1,
             x["member_count"],
         )
     )
@@ -361,6 +393,18 @@ def get_concept_members(
             "SELECT ts_code, source FROM stock_concept_index WHERE concept_name = ?",
             (cname,),
         ).fetchall()
+
+    if not idx_rows:
+        # Check if `cname` is one of our clustered master themes (e.g. "AI与算力", "机器人产业链")
+        from backend.core.market_repo import THEME_CLUSTER_RULES
+
+        cluster_kws = next((kws for gname, kws in THEME_CLUSTER_RULES if gname == cname), None)
+        if cluster_kws:
+            like_clauses = " OR ".join("concept_name LIKE ?" for _ in cluster_kws)
+            idx_rows = conn.execute(
+                f"SELECT DISTINCT ts_code, source FROM stock_concept_index WHERE {like_clauses}",
+                [f"%{kw}%" for kw in cluster_kws],
+            ).fetchall()
 
     if not idx_rows:
         # Check limit_up_themes or partial LIKE match
@@ -638,4 +682,400 @@ def get_concept_members(
             "total_amount_yi": total_amt_yi,
         },
         "items": items[:limit],
+    }
+
+
+def get_concept_period_zt(
+    conn: sqlite3.Connection,
+    concept_name: str,
+    end_date: Optional[str] = None,
+    start_date: Optional[str] = None,
+    lookback_days: int = 10,
+    include_broken: bool = False,
+    include_st: bool = False,
+    min_lianban: int = 1,
+    match_mode: str = "focused",
+) -> Dict[str, Any]:
+    """
+    Aggregate ALL stocks belonging to a given concept / sector / clustered theme that hit limit-up
+    (and optionally broken-board) across a customizable date range (`start_date..end_date` or `lookback_days`),
+    organized by echelon (`max_lianban`, `zt_count`, `latest_zt_date`) for review & 1-click watchlist import.
+    """
+    from backend.core.market_repo import THEME_CLUSTER_RULES, _cluster_theme_name
+
+    rebuild_concept_index(conn, force=False)
+    cname = concept_name.strip()
+    ed = _resolve_trade_date(conn, end_date)
+
+    # Resolve target trading dates window
+    if start_date and start_date.strip():
+        sd = start_date.strip()
+        if sd > ed:
+            sd, ed = ed, sd
+        date_rows = conn.execute(
+            """
+            SELECT DISTINCT trade_date FROM (
+                SELECT trade_date FROM limit_up_records WHERE trade_date >= ? AND trade_date <= ?
+                UNION
+                SELECT trade_date FROM daily_bars WHERE trade_date >= ? AND trade_date <= ?
+            ) ORDER BY trade_date ASC
+            """,
+            (sd, ed, sd, ed),
+        ).fetchall()
+        window_dates = [r[0] for r in date_rows]
+    else:
+        n_days = max(1, min(120, int(lookback_days or 10)))
+        date_rows = conn.execute(
+            """
+            SELECT trade_date FROM (
+                SELECT DISTINCT trade_date FROM limit_up_records WHERE trade_date <= ?
+                ORDER BY trade_date DESC LIMIT ?
+            ) ORDER BY trade_date ASC
+            """,
+            (ed, n_days),
+        ).fetchall()
+        window_dates = [r[0] for r in date_rows]
+        sd = window_dates[0] if window_dates else ed
+
+    if not window_dates:
+        return {
+            "concept_name": cname,
+            "matched_name": cname,
+            "start_date": sd,
+            "end_date": ed,
+            "trading_days": 0,
+            "total": 0,
+            "zt_only_total": 0,
+            "broken_only_total": 0,
+            "tiers": [],
+            "items": [],
+        }
+
+    # Resolve matching stock pool & keywords:
+    # - `focused` (default): matches genuine limit-up reason / KPL theme / industry / focused concepts (avoids 1,000-stock generic THS noise!)
+    # - `broad`: unions all Tonghuashun concept members too
+    cluster_kws = next((kws for gname, kws in THEME_CLUSTER_RULES if gname == cname), None)
+    member_codes: Set[str] = set()
+    matched_name = cname
+    is_broad = match_mode == "broad"
+
+    if cluster_kws:
+        if is_broad:
+            like_clauses = " OR ".join("concept_name LIKE ?" for _ in cluster_kws)
+            for r in conn.execute(
+                f"SELECT DISTINCT ts_code FROM stock_concept_index WHERE {like_clauses}",
+                [f"%{kw}%" for kw in cluster_kws],
+            ).fetchall():
+                member_codes.add(r[0])
+        else:
+            # In focused mode for clustered master themes, only pull tight KPL core members (not 1000-stock THS tags)
+            like_clauses = " OR ".join("concept_name LIKE ?" for _ in cluster_kws)
+            for r in conn.execute(
+                f"SELECT DISTINCT ts_code FROM stock_concept_index WHERE source = 'kpl' AND ({like_clauses})",
+                [f"%{kw}%" for kw in cluster_kws],
+            ).fetchall():
+                member_codes.add(r[0])
+    else:
+        exact_rows = conn.execute(
+            "SELECT ts_code, source FROM stock_concept_index WHERE concept_name = ?",
+            (cname,),
+        ).fetchall()
+        if exact_rows:
+            if is_broad or len(exact_rows) <= 320:
+                member_codes = {r["ts_code"] for r in exact_rows}
+            else:
+                # For mega THS concepts (>320 members), focused mode prefers KPL + industry + direct ZT reason matches
+                member_codes = {r["ts_code"] for r in exact_rows if r["source"] in ("kpl", "industry")}
+        else:
+            like_row = conn.execute(
+                """
+                SELECT concept_name, COUNT(DISTINCT ts_code) AS cnt
+                FROM stock_concept_index
+                WHERE concept_name LIKE ?
+                GROUP BY concept_name
+                ORDER BY CASE WHEN concept_name LIKE ? THEN 0 ELSE 1 END, cnt DESC
+                LIMIT 1
+                """,
+                (f"%{cname}%", f"{cname}%"),
+            ).fetchone()
+            if like_row:
+                matched_name = like_row["concept_name"]
+                m_rows = conn.execute(
+                    "SELECT ts_code, source FROM stock_concept_index WHERE concept_name = ?",
+                    (matched_name,),
+                ).fetchall()
+                if is_broad or len(m_rows) <= 320:
+                    member_codes = {r["ts_code"] for r in m_rows}
+                else:
+                    member_codes = {r["ts_code"] for r in m_rows if r["source"] in ("kpl", "industry")}
+
+    d_ph = ",".join("?" for _ in window_dates)
+    st_clause = "" if include_st else "AND r.is_st = 0"
+
+    # Pull all limit-up records in the window and match by:
+    # (a) theme cluster / exact theme / substring in reason/kpl_theme/industry/concepts, OR
+    # (b) membership in `stock_concept_index` for this concept/sector
+    zt_rows = conn.execute(
+        f"""
+        SELECT r.trade_date, r.ts_code, r.name, r.lianban_days, r.first_seal_time,
+               r.seal_amount, r.reason, r.kpl_theme, r.industry, r.concepts,
+               r.board_type, r.close_price, r.pct_chg, r.turnover_rate, r.circ_mv,
+               r.is_st, r.seal_style
+        FROM limit_up_records r
+        WHERE r.trade_date IN ({d_ph}) {st_clause}
+        ORDER BY r.trade_date DESC, r.lianban_days DESC
+        """,
+        window_dates,
+    ).fetchall()
+
+    # Also check `limit_up_themes` hits in window for exact/clustered theme tags
+    theme_hit_pairs: Set[Tuple[str, str]] = set()
+    lvl_clause = "" if is_broad else "AND theme_level IN ('reason', 'industry')"
+    for tr in conn.execute(
+        f"SELECT trade_date, ts_code, theme_name FROM limit_up_themes WHERE trade_date IN ({d_ph}) {lvl_clause}",
+        window_dates,
+    ).fetchall():
+        tn = str(tr["theme_name"] or "")
+        if cluster_kws:
+            if _cluster_theme_name(tn) == cname:
+                theme_hit_pairs.add((tr["trade_date"], tr["ts_code"]))
+        elif tn == cname or tn == matched_name or (len(cname) >= 2 and cname.lower() in tn.lower()):
+            theme_hit_pairs.add((tr["trade_date"], tr["ts_code"]))
+
+    cname_low = cname.lower()
+    matched_low = matched_name.lower()
+
+    def _row_matches(code: str, td_r: str, reason: str, kpl_theme: str, industry: str, concepts: str) -> bool:
+        if (td_r, code) in theme_hit_pairs:
+            return True
+        if code in member_codes:
+            return True
+        blob = (
+            f"{reason or ''} {kpl_theme or ''} {industry or ''} {concepts or ''}"
+            if is_broad
+            else f"{reason or ''} {kpl_theme or ''} {industry or ''}"
+        )
+        blob_low = blob.lower()
+        if cluster_kws:
+            return any(kw.lower() in blob_low for kw in cluster_kws)
+        return (cname_low in blob_low) or (matched_low in blob_low)
+
+    agg: Dict[str, Dict[str, Any]] = {}
+    for r in zt_rows:
+        code = r["ts_code"]
+        if not _row_matches(code, r["trade_date"], r["reason"], r["kpl_theme"], r["industry"], r["concepts"]):
+            continue
+        lb = int(r["lianban_days"] or 1)
+        ent = agg.setdefault(
+            code,
+            {
+                "ts_code": code,
+                "name": r["name"] or code,
+                "board_type": r["board_type"] or "main",
+                "industry": r["industry"] or "",
+                "circ_mv": r["circ_mv"],
+                "zt_count": 0,
+                "zb_count": 0,
+                "max_lianban": 0,
+                "today_lianban": 0,
+                "is_today_zt": False,
+                "is_today_broken": False,
+                "latest_zt_date": "",
+                "first_zt_date": "",
+                "zt_dates": [],
+                "zb_dates": [],
+                "latest_reason": "",
+                "latest_seal_amount": None,
+                "latest_first_seal_hhmm": "",
+                "zt_close_price": r["close_price"],
+            },
+        )
+        ent["zt_count"] += 1
+        ent["max_lianban"] = max(ent["max_lianban"], lb)
+        if r["trade_date"] not in ent["zt_dates"]:
+            ent["zt_dates"].append(r["trade_date"])
+        if not ent["latest_zt_date"] or r["trade_date"] > ent["latest_zt_date"]:
+            ent["latest_zt_date"] = r["trade_date"]
+            ent["latest_reason"] = r["reason"] or r["kpl_theme"] or r["industry"] or ""
+            ent["latest_seal_amount"] = r["seal_amount"]
+            ent["latest_first_seal_hhmm"] = (r["first_seal_time"] or "").split(" ")[-1][:5]
+            ent["zt_close_price"] = r["close_price"]
+        if not ent["first_zt_date"] or r["trade_date"] < ent["first_zt_date"]:
+            ent["first_zt_date"] = r["trade_date"]
+        if r["trade_date"] == ed:
+            ent["is_today_zt"] = True
+            ent["today_lianban"] = lb
+
+    # Optional broken-board records in the same window
+    if include_broken:
+        zb_rows = conn.execute(
+            f"""
+            SELECT trade_date, ts_code, name, board_type, industry, kpl_theme,
+                   prev_lianban_days, close_price, pct_chg, drawdown_from_high, circ_mv
+            FROM broken_board_records
+            WHERE trade_date IN ({d_ph})
+            ORDER BY trade_date DESC
+            """,
+            window_dates,
+        ).fetchall()
+        for zr in zb_rows:
+            code = zr["ts_code"]
+            if not _row_matches(code, zr["trade_date"], "", zr["kpl_theme"], zr["industry"], ""):
+                continue
+            if not include_st and "ST" in str(zr["name"] or "").upper():
+                continue
+            ent = agg.setdefault(
+                code,
+                {
+                    "ts_code": code,
+                    "name": zr["name"] or code,
+                    "board_type": zr["board_type"] or "main",
+                    "industry": zr["industry"] or "",
+                    "circ_mv": zr["circ_mv"],
+                    "zt_count": 0,
+                    "zb_count": 0,
+                    "max_lianban": 0,
+                    "today_lianban": 0,
+                    "is_today_zt": False,
+                    "is_today_broken": False,
+                    "latest_zt_date": "",
+                    "first_zt_date": "",
+                    "zt_dates": [],
+                    "zb_dates": [],
+                    "latest_reason": zr["kpl_theme"] or zr["industry"] or "",
+                    "latest_seal_amount": None,
+                    "latest_first_seal_hhmm": "",
+                    "zt_close_price": zr["close_price"],
+                },
+            )
+            ent["zb_count"] += 1
+            if zr["trade_date"] not in ent["zb_dates"]:
+                ent["zb_dates"].append(zr["trade_date"])
+            if zr["trade_date"] == ed and not ent["is_today_zt"]:
+                ent["is_today_broken"] = True
+
+    # Apply min_lianban filter (keeping broken-only if include_broken and min_lianban <= 1)
+    min_lb = max(1, int(min_lianban or 1))
+    filtered = [
+        v for v in agg.values()
+        if (v["max_lianban"] >= min_lb) or (include_broken and min_lb == 1 and v["zb_count"] > 0)
+    ]
+
+    if not filtered:
+        return {
+            "concept_name": cname,
+            "matched_name": matched_name,
+            "start_date": sd,
+            "end_date": ed,
+            "trading_days": len(window_dates),
+            "total": 0,
+            "zt_only_total": 0,
+            "broken_only_total": 0,
+            "tiers": [],
+            "items": [],
+        }
+
+    # Enrich with latest price / pct_chg / turnover on `ed` + stock_basic metadata
+    f_codes = [x["ts_code"] for x in filtered]
+    c_ph = ",".join("?" for _ in f_codes)
+    bar_map = {
+        r["ts_code"]: dict(r)
+        for r in conn.execute(
+            f"SELECT ts_code, close, pct_chg, amount FROM daily_bars WHERE trade_date = ? AND ts_code IN ({c_ph})",
+            [ed, *f_codes],
+        ).fetchall()
+    }
+    sb_map = {
+        r["ts_code"]: dict(r)
+        for r in conn.execute(
+            f"SELECT ts_code, name, industry, board, circ_mv FROM stock_basic WHERE ts_code IN ({c_ph})",
+            f_codes,
+        ).fetchall()
+    }
+
+    for it in filtered:
+        code = it["ts_code"]
+        b = bar_map.get(code)
+        sb = sb_map.get(code)
+        if sb:
+            if not it["name"] or it["name"] == code:
+                it["name"] = sb["name"] or code
+            if not it["industry"]:
+                it["industry"] = sb["industry"] or ""
+            if it["circ_mv"] is None:
+                it["circ_mv"] = sb["circ_mv"]
+            if not it["board_type"]:
+                it["board_type"] = sb["board"] or "main"
+        it["latest_close"] = round(float(b["close"]), 2) if (b and b["close"] is not None) else (
+            round(float(it["zt_close_price"]), 2) if it["zt_close_price"] else None
+        )
+        it["latest_pct_chg"] = round(float(b["pct_chg"]), 2) if (b and b["pct_chg"] is not None) else None
+        it["latest_amount_yi"] = round(float(b["amount"] or 0.0) / 1e8, 2) if b else None
+        it["zt_dates"] = sorted(it["zt_dates"], reverse=True)
+        it["zb_dates"] = sorted(it["zb_dates"], reverse=True)
+        # Compact echelon tag
+        if it["today_lianban"] >= 2:
+            it["echelon_tag"] = f"今{it['today_lianban']}连板"
+        elif it["is_today_zt"]:
+            it["echelon_tag"] = f"今首板" if it["zt_count"] == 1 else f"今板·{it['zt_count']}次"
+        elif it["is_today_broken"]:
+            it["echelon_tag"] = "今日炸板"
+        elif it["max_lianban"] >= 2:
+            it["echelon_tag"] = f"曾{it['max_lianban']}连板"
+        elif it["zt_count"] >= 2:
+            it["echelon_tag"] = f"周期{it['zt_count']}板"
+        elif it["zt_count"] == 1:
+            it["echelon_tag"] = f"{it['latest_zt_date'][5:]}首板"
+        else:
+            it["echelon_tag"] = f"周期炸{it['zb_count']}次"
+
+    # Sort cleanly: Today ZT first (highest today_lianban) -> highest max_lianban -> most zt_count -> most recent date
+    filtered.sort(
+        key=lambda x: (
+            0 if x["is_today_zt"] else (1 if x["zt_count"] > 0 else 2),
+            -x["today_lianban"],
+            -x["max_lianban"],
+            -x["zt_count"],
+            x["latest_zt_date"] or (x["zb_dates"][0] if x["zb_dates"] else ""),
+        )
+    )
+    # Fix date sort direction (desc) cleanly in a second stable sort
+    filtered.sort(
+        key=lambda x: (
+            0 if x["is_today_zt"] else (1 if x["zt_count"] > 0 else 2),
+            -x["today_lianban"],
+            -x["max_lianban"],
+            -x["zt_count"],
+            -(int((x["latest_zt_date"] or (x["zb_dates"][0] if x["zb_dates"] else "1970-01-01")).replace("-", ""))),
+            -(x["latest_amount_yi"] or 0.0),
+        )
+    )
+
+    # Group into clear echelon buckets for visual tier review
+    tier_defs = [
+        ("high", "空间高标梯队 (≥3连板)", [x for x in filtered if x["max_lianban"] >= 3]),
+        ("mid", "中位连板梯队 (2连板)", [x for x in filtered if x["max_lianban"] == 2]),
+        ("multi", "多板活跃梯队 (周期≥2次涨停)", [x for x in filtered if x["max_lianban"] == 1 and x["zt_count"] >= 2]),
+        ("first", "低位首板梯队 (周期1次涨停)", [x for x in filtered if x["max_lianban"] == 1 and x["zt_count"] == 1]),
+        ("broken", "周期炸板观察 (未封板)", [x for x in filtered if x["zt_count"] == 0 and x["zb_count"] > 0]),
+    ]
+    tiers = [
+        {"key": k, "label": lbl, "count": len(arr), "stocks": arr}
+        for k, lbl, arr in tier_defs
+        if arr
+    ]
+
+    return {
+        "concept_name": cname,
+        "matched_name": matched_name,
+        "start_date": sd,
+        "end_date": ed,
+        "trading_days": len(window_dates),
+        "total": len(filtered),
+        "zt_only_total": sum(1 for x in filtered if x["zt_count"] > 0),
+        "broken_only_total": sum(1 for x in filtered if x["zt_count"] == 0 and x["zb_count"] > 0),
+        "today_zt_total": sum(1 for x in filtered if x["is_today_zt"]),
+        "max_board": max((x["max_lianban"] for x in filtered), default=0),
+        "tiers": tiers,
+        "items": filtered,
     }

@@ -269,6 +269,125 @@ def api_batch_add_watchlist(payload: WatchlistBatchAddPayload):
     return {"ok": True, "added": added}
 
 
+class ImportConceptZtPayload(BaseModel):
+    concept_name: str
+    end_date: Optional[str] = None
+    start_date: Optional[str] = None
+    lookback_days: int = 10
+    include_broken: bool = False
+    include_st: bool = False
+    min_lianban: int = 1
+    match_mode: str = "focused"
+    ts_codes: Optional[List[str]] = None
+    group_id: Optional[int] = None
+    new_group_name: Optional[str] = None
+    color: str = "#F97316"
+
+
+@router.post("/import-concept-zt")
+def api_import_concept_zt_to_watchlist(payload: ImportConceptZtPayload):
+    """
+    Create a dedicated watchlist group (or append to an existing one) with all limit-up stocks
+    from a concept/sector across a chosen date range (`start_date..end_date` or `lookback_days`).
+    """
+    from backend.core.concept_repo import get_concept_period_zt
+
+    cname = payload.concept_name.strip()
+    if not cname:
+        raise HTTPException(status_code=400, detail="概念或板块名称不能为空")
+
+    with db_session() as conn:
+        res = get_concept_period_zt(
+            conn,
+            concept_name=cname,
+            end_date=payload.end_date,
+            start_date=payload.start_date,
+            lookback_days=payload.lookback_days,
+            include_broken=payload.include_broken,
+            include_st=payload.include_st,
+            min_lianban=payload.min_lianban,
+            match_mode=payload.match_mode,
+        )
+        items = res.get("items") or []
+        if payload.ts_codes:
+            allow = {c.strip().upper() for c in payload.ts_codes if c.strip()}
+            items = [it for it in items if it["ts_code"] in allow]
+
+        if not items:
+            raise HTTPException(status_code=400, detail="所选周期与概念下暂无可导入的涨停股票")
+
+        gid = payload.group_id
+        gname = ""
+        if gid:
+            row = conn.execute("SELECT id, name FROM watchlist_groups WHERE id = ?", (gid,)).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="指定的自选分组不存在")
+            gname = row["name"]
+        else:
+            range_tag = (
+                f"{res['start_date'][5:]}~{res['end_date'][5:]}"
+                if res["start_date"] != res["end_date"]
+                else res["end_date"][5:]
+            )
+            gname = (payload.new_group_name or "").strip() or f"{res['matched_name']}·{range_tag}涨停"
+            existing = conn.execute("SELECT id FROM watchlist_groups WHERE name = ?", (gname,)).fetchone()
+            if existing:
+                gid = int(existing["id"])
+            else:
+                max_ord = conn.execute(
+                    "SELECT COALESCE(MAX(sort_order), 0) FROM watchlist_groups WHERE COALESCE(group_type, 'manual') = 'manual'"
+                ).fetchone()[0]
+                meta_json = json.dumps(
+                    {
+                        "concept_name": res["matched_name"],
+                        "start_date": res["start_date"],
+                        "end_date": res["end_date"],
+                        "trading_days": res["trading_days"],
+                        "desc": f"{res['matched_name']} ({res['start_date']}~{res['end_date']}) 周期涨停股梯队",
+                    },
+                    ensure_ascii=False,
+                )
+                cur = conn.execute(
+                    """
+                    INSERT INTO watchlist_groups (name, color, sort_order, group_type, ref_date, meta_json)
+                    VALUES (?, ?, ?, 'manual', ?, ?)
+                    """,
+                    (gname, payload.color or "#F97316", max_ord + 1, res["end_date"], meta_json),
+                )
+                gid = int(cur.lastrowid)
+
+        imported = 0
+        for idx, it in enumerate(items):
+            added_date = it.get("latest_zt_date") or (it["zb_dates"][0] if it.get("zb_dates") else res["end_date"])
+            added_price = it.get("latest_close")
+            tag = it.get("echelon_tag") or f"{it['zt_count']}板"
+            dates_brief = ",".join(d[5:] for d in (it.get("zt_dates") or [])[:4])
+            remark = f"[{dates_brief}] {it.get('latest_reason') or it.get('industry') or ''}".strip()[:160]
+            conn.execute(
+                """
+                INSERT INTO watchlist_items (group_id, ts_code, added_date, added_price, tag, remark, sort_order)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(group_id, ts_code) DO UPDATE SET
+                    added_date = excluded.added_date,
+                    added_price = COALESCE(excluded.added_price, watchlist_items.added_price),
+                    tag = excluded.tag,
+                    remark = excluded.remark
+                """,
+                (gid, it["ts_code"], added_date, added_price, tag, remark, idx),
+            )
+            imported += 1
+
+    return {
+        "ok": True,
+        "group_id": gid,
+        "group_name": gname,
+        "imported": imported,
+        "concept_name": res["matched_name"],
+        "start_date": res["start_date"],
+        "end_date": res["end_date"],
+    }
+
+
 @router.delete("/items/{group_id}/{ts_code}")
 def api_remove_watchlist_item(group_id: int, ts_code: str):
     with db_session() as conn:

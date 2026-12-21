@@ -205,40 +205,43 @@ def get_limit_up_ladder(
     natural_only: bool = False,
     sort_by: str = "first_seal_time",
 ) -> Dict[str, Any]:
-    clauses = ["trade_date = ?"]
+    clauses = ["r.trade_date = ?"]
     params: List[Any] = [trade_date]
 
     if not include_st:
-        clauses.append("is_st = 0")
+        clauses.append("r.is_st = 0")
     if board_filter == "20cm":
-        clauses.append("board_type IN ('chinext', 'star')")
+        clauses.append("r.board_type IN ('chinext', 'star')")
     elif board_filter == "main":
-        clauses.append("board_type = 'main'")
+        clauses.append("r.board_type = 'main'")
     elif board_filter == "bse":
-        clauses.append("board_type = 'bse'")
+        clauses.append("r.board_type = 'bse'")
     if exclude_yizi:
-        clauses.append("seal_style != 'yizi'")
+        clauses.append("r.seal_style != 'yizi'")
     if natural_only:
-        clauses.append("(is_natural_zt = 1 OR seal_style != 'yizi')")
+        clauses.append("(r.is_natural_zt = 1 OR r.seal_style != 'yizi')")
 
     order_map = {
-        "first_seal_time": "lianban_days DESC, first_seal_time ASC, COALESCE(seal_amount, 0) DESC",
-        "seal_amount": "lianban_days DESC, COALESCE(seal_amount, 0) DESC, first_seal_time ASC",
-        "popularity_rank": "lianban_days DESC, COALESCE(popularity_rank, 99999) ASC",
-        "turnover_amount": "lianban_days DESC, COALESCE(turnover_amount, 0) DESC",
-        "auction_pct": "lianban_days DESC, COALESCE(auction_pct, -99) DESC",
+        "first_seal_time": "r.lianban_days DESC, r.first_seal_time ASC, COALESCE(r.seal_amount, 0) DESC",
+        "seal_amount": "r.lianban_days DESC, COALESCE(r.seal_amount, 0) DESC, r.first_seal_time ASC",
+        "popularity_rank": "r.lianban_days DESC, COALESCE(r.popularity_rank, 99999) ASC",
+        "turnover_amount": "r.lianban_days DESC, COALESCE(r.turnover_amount, 0) DESC",
+        "auction_pct": "r.lianban_days DESC, COALESCE(r.auction_pct, -99) DESC",
     }
     order_sql = order_map.get(sort_by, order_map["first_seal_time"])
 
     rows = conn.execute(
         f"""
-        SELECT trade_date, ts_code, name, lianban_days, popularity_rank, industry,
-               reason, first_seal_time, last_seal_time, open_times, seal_amount,
-               main_net_flow, close_price, pct_chg, turnover_amount, turnover_rate,
-               circ_mv, auction_pct, auction_amount, activity_score, concepts,
-               board_type, seal_style, is_st,
-               kpl_status, kpl_theme, is_natural_zt, lu_limit_order, free_float
-        FROM limit_up_records
+        SELECT r.trade_date, r.ts_code, r.name, r.lianban_days, r.popularity_rank,
+               COALESCE(NULLIF(r.industry, ''), sb.industry, '') AS industry,
+               r.reason, r.first_seal_time, r.last_seal_time, r.open_times, r.seal_amount,
+               r.main_net_flow, r.close_price, r.pct_chg, r.turnover_amount, r.turnover_rate,
+               r.circ_mv, r.auction_pct, r.auction_amount, r.activity_score,
+               COALESCE(NULLIF(r.concepts, ''), sb.concepts, '') AS concepts,
+               r.board_type, r.seal_style, r.is_st,
+               r.kpl_status, r.kpl_theme, r.is_natural_zt, r.lu_limit_order, r.free_float
+        FROM limit_up_records r
+        LEFT JOIN stock_basic sb ON r.ts_code = sb.ts_code
         WHERE {' AND '.join(clauses)}
         ORDER BY {order_sql}
         """,
@@ -615,6 +618,43 @@ def get_theme_strength(
         """,
         (trade_date, level),
     ).fetchall()
+
+    # Fallback when `limit_up_themes` lacks industry/concept rows (e.g. KPL-only daily syncs)
+    if not rows and level == "industry":
+        rows = conn.execute(
+            f"""
+            SELECT COALESCE(NULLIF(r.industry, ''), sb.industry, '') AS theme_name,
+                   r.ts_code, r.name, r.lianban_days,
+                   COALESCE(r.seal_amount, 0) AS seal_amount,
+                   COALESCE(b.amount, COALESCE(r.turnover_amount, 0) * 10000.0) AS stock_amount_yuan,
+                   r.first_seal_time, r.board_type
+            FROM limit_up_records r
+            LEFT JOIN stock_basic sb ON r.ts_code = sb.ts_code
+            LEFT JOIN daily_bars b ON r.trade_date = b.trade_date AND r.ts_code = b.ts_code
+            WHERE r.trade_date = ? {st_clause}
+              AND COALESCE(NULLIF(r.industry, ''), sb.industry, '') != ''
+            ORDER BY r.lianban_days DESC, COALESCE(r.seal_amount, 0) DESC
+            """,
+            (trade_date,),
+        ).fetchall()
+    elif not rows and level == "concept":
+        from backend.core.concept_repo import is_noise_concept
+
+        raw_c = conn.execute(
+            f"""
+            SELECT sci.concept_name AS theme_name, r.ts_code, r.name, r.lianban_days,
+                   COALESCE(r.seal_amount, 0) AS seal_amount,
+                   COALESCE(b.amount, COALESCE(r.turnover_amount, 0) * 10000.0) AS stock_amount_yuan,
+                   r.first_seal_time, r.board_type
+            FROM limit_up_records r
+            JOIN stock_concept_index sci ON r.ts_code = sci.ts_code AND sci.source IN ('kpl', 'ths')
+            LEFT JOIN daily_bars b ON r.trade_date = b.trade_date AND r.ts_code = b.ts_code
+            WHERE r.trade_date = ? {st_clause}
+            ORDER BY r.lianban_days DESC, COALESCE(r.seal_amount, 0) DESC
+            """,
+            (trade_date,),
+        ).fetchall()
+        rows = [r for r in raw_c if not is_noise_concept(r["theme_name"])]
 
     # Market total turnover for amount share %
     mkt_row = conn.execute("SELECT total_amount FROM market_daily_stats WHERE trade_date=?", (trade_date,)).fetchone()

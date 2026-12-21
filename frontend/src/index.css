@@ -3,14 +3,66 @@
 @tailwind utilities;
 
 @layer base {
+  html {
+    font-size: 16px;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* Responsive baseline before JS hook hydrates (zero FOUC on 27" monitors) */
+  @media (min-width: 1640px) {
+    html:not([data-display-scale]),
+    html[data-display-scale='auto'] {
+      font-size: 17px;
+    }
+  }
+  @media (min-width: 1820px) {
+    html:not([data-display-scale]),
+    html[data-display-scale='auto'] {
+      font-size: 18.5px;
+    }
+  }
+  @media (min-width: 2250px) {
+    html:not([data-display-scale]),
+    html[data-display-scale='auto'] {
+      font-size: 20px;
+    }
+  }
+
   html,
   body,
   #root {
     height: 100%;
     background-color: #090c12;
-    color: #e2e8f0;
+    color: #e6edf7;
     font-feature-settings: "tnum" on, "lnum" on;
   }
+}
+
+/*
+ * Convert fixed micro-px typography utilities into proportional `rem` units so that
+ * 27-inch monitors (root 18.5px–21px) render EVERY badge, code, seal time, and sublabel
+ * crisply and comfortably without browser-zoom blur or chart crosshair misalignment.
+ */
+@layer utilities {
+  .text-\[9px\] {
+    font-size: 0.64rem !important;
+    line-height: 1.35 !important;
+  }
+  .text-\[10px\] {
+    font-size: 0.7rem !important;
+    line-height: 1.4 !important;
+  }
+  .text-\[11px\] {
+    font-size: 0.76rem !important;
+    line-height: 1.44 !important;
+  }
+}
+
+/* Slightly brighter muted text contrast for crisp legibility on large dark IPS/mini-LED screens */
+.text-slate-500 {
+  color: #8293ab !important;
 }
 
 .tabular-nums {
@@ -19,8 +71,8 @@
 
 /* Custom sleek dark scrollbars */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
 }
 
 ::-webkit-scrollbar-track {
@@ -28,10 +80,10 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #232c3f;
-  border-radius: 3px;
+  background: #283349;
+  border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #33415c;
+  background: #3d4d6d;
 }

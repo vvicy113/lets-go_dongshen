@@ -1,6 +1,7 @@
 import type {
   BrokenTrackerResponse,
   ConceptMembersResponse,
+  ConceptPeriodZtResponse,
   ConceptTagItem,
   DailyOverview,
   DailyReviewData,
@@ -167,6 +168,53 @@ export const api = {
     if (opts.tradeDate) params.set('trade_date', opts.tradeDate);
     return getJson<ConceptMembersResponse>(`/api/concepts/members?${params.toString()}`);
   },
+  getConceptPeriodZt: (
+    name: string,
+    opts: {
+      endDate?: string;
+      startDate?: string;
+      lookbackDays?: number;
+      includeBroken?: boolean;
+      includeSt?: boolean;
+      minLianban?: number;
+      matchMode?: 'focused' | 'broad';
+    } = {},
+  ) => {
+    const params = new URLSearchParams({
+      name,
+      lookback_days: String(opts.lookbackDays ?? 10),
+      include_broken: String(Boolean(opts.includeBroken)),
+      include_st: String(Boolean(opts.includeSt)),
+      min_lianban: String(opts.minLianban ?? 1),
+      match_mode: opts.matchMode || 'focused',
+    });
+    if (opts.endDate) params.set('end_date', opts.endDate);
+    if (opts.startDate) params.set('start_date', opts.startDate);
+    return getJson<ConceptPeriodZtResponse>(`/api/concepts/period-zt?${params.toString()}`);
+  },
+  importConceptZtToWatchlist: (payload: {
+    concept_name: string;
+    end_date?: string;
+    start_date?: string;
+    lookback_days?: number;
+    include_broken?: boolean;
+    include_st?: boolean;
+    min_lianban?: number;
+    match_mode?: 'focused' | 'broad';
+    ts_codes?: string[];
+    group_id?: number;
+    new_group_name?: string;
+    color?: string;
+  }) =>
+    sendJson<{
+      ok: boolean;
+      group_id: number;
+      group_name: string;
+      imported: number;
+      concept_name: string;
+      start_date: string;
+      end_date: string;
+    }>('/api/watchlist/import-concept-zt', 'POST', payload),
   getMinutes: (tsCode: string, endDate: string, period: '5min' | '15min' | '30min' | '60min', days = 8) =>
     getJson<MinuteBarsResponse>(
       `/api/chart/minutes/${encodeURIComponent(tsCode)}?end_date=${encodeURIComponent(endDate)}&period=${period}&days=${days}`,

@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Filter,
   Flame,
+  FolderPlus,
   Layers,
   Play,
   Plus,
@@ -24,18 +25,24 @@ interface WatchlistScreenerPageProps {
   tradeDate: string;
   isLiveMode?: boolean;
   isLiveSession?: boolean;
+  focusGroupId?: number | null;
+  refreshKey?: number;
   onOpenStock: (tsCode: string, queue: QueueItem[], title: string) => void;
   onOpenConcept?: (conceptName: string) => void;
   onSendToRadar?: (title: string, codes: string[]) => void;
+  onOpenPeriodImport?: (conceptName?: string) => void;
 }
 
 export const WatchlistScreenerPage: React.FC<WatchlistScreenerPageProps> = ({
   tradeDate,
   isLiveMode = false,
   isLiveSession = false,
+  focusGroupId = null,
+  refreshKey = 0,
   onOpenStock,
   onOpenConcept,
   onSendToRadar,
+  onOpenPeriodImport,
 }) => {
   const [subTab, setSubTab] = useState<'watchlist' | 'screener'>('watchlist');
 
@@ -114,7 +121,14 @@ export const WatchlistScreenerPage: React.FC<WatchlistScreenerPageProps> = ({
 
   useEffect(() => {
     loadGroups();
-  }, [tradeDate, isLiveMode]);
+  }, [tradeDate, isLiveMode, refreshKey]);
+
+  useEffect(() => {
+    if (focusGroupId) {
+      setSubTab('watchlist');
+      setActiveGroupId(focusGroupId);
+    }
+  }, [focusGroupId]);
 
   // Auto-refresh watchlist live quotes every 10s during live trading session
   useEffect(() => {
@@ -176,7 +190,7 @@ export const WatchlistScreenerPage: React.FC<WatchlistScreenerPageProps> = ({
   };
 
   return (
-    <div className="max-w-[1720px] mx-auto space-y-3">
+    <div className="max-w-[2460px] mx-auto space-y-3">
       {/* Sub-tab header */}
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div className="flex items-center bg-terminal-surface rounded-lg border border-terminal-border p-1 text-xs">
@@ -219,6 +233,16 @@ export const WatchlistScreenerPage: React.FC<WatchlistScreenerPageProps> = ({
               </button>
             ))}
           </div>
+          {onOpenPeriodImport && (
+            <button
+              onClick={() => onOpenPeriodImport('')}
+              className="px-3 py-1.5 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/50 inline-flex items-center gap-1.5 text-xs font-semibold transition"
+              title="按概念/板块 + 自定义日期段梳理涨停股，一键归入同一个自选分组"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
+              按概念/板块导入周期涨停
+            </button>
+          )}
           <button
             onClick={() => handleRunAutomations(lookbackDays)}
             disabled={runningAuto}

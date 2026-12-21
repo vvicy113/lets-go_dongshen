@@ -62,7 +62,7 @@ const GROUPS: Array<{
 
 export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onChangeTab }) => {
   return (
-    <aside className="w-16 lg:w-44 shrink-0 border-r border-terminal-border bg-terminal-surface flex flex-col justify-between py-2.5 px-2 select-none overflow-y-auto">
+    <aside className="w-16 lg:w-44 2xl:w-52 shrink-0 border-r border-terminal-border bg-terminal-surface flex flex-col justify-between py-2.5 px-2 select-none overflow-y-auto">
       <div className="space-y-3">
         {GROUPS.map((grp, gi) => (
           <div key={grp.title} className={gi > 0 ? 'border-t border-terminal-border/70 pt-2.5 space-y-0.5' : 'space-y-0.5'}>

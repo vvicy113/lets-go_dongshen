@@ -1,12 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpRight,
   Crown,
   Flame,
+  FolderPlus,
   Layers,
   List,
+  Network,
   Radio,
   RefreshCw,
+  Search,
   ShieldAlert,
   Tag,
   X,
@@ -15,11 +19,13 @@ import {
 import { api } from '../api/client';
 import type {
   BrokenTrackerResponse,
+  IntradayBrokenItem,
   KplAuctionResponse,
   LadderResponse,
   LimitUpStock,
   LiveZtLadderResponse,
   QueueItem,
+  ThemeStrengthResponse,
 } from '../types/market';
 import {
   boardBadgeMeta,
@@ -41,6 +47,9 @@ interface LimitUpLadderProps {
   ladder: LadderResponse | null;
   broken: BrokenTrackerResponse | null;
   kplAuction?: KplAuctionResponse | null;
+  themes?: ThemeStrengthResponse | null;
+  themeLevel?: 'reason' | 'industry' | 'concept';
+  onChangeThemeLevel?: (lvl: 'reason' | 'industry' | 'concept') => void;
   selectedTheme: { name: string; tsCodes: Set<string> } | null;
   onClearTheme: () => void;
   includeSt: boolean;
@@ -53,13 +62,18 @@ interface LimitUpLadderProps {
   onChangeSortBy: (val: string) => void;
   activeStockCode: string | null;
   onPickStock: (tsCode: string, queue: QueueItem[], queueTitle: string) => void;
+  onOpenWorkbenchQueue?: (tsCode: string, queue: QueueItem[], queueTitle: string) => void;
   onOpenConcept?: (conceptName: string) => void;
+  onOpenPeriodImport?: (conceptName: string) => void;
 }
 
 export const LimitUpLadder: React.FC<LimitUpLadderProps> = ({
   ladder,
   broken,
   kplAuction,
+  themes,
+  themeLevel = 'reason',
+  onChangeThemeLevel,
   selectedTheme,
   onClearTheme,
   includeSt,
@@ -72,7 +86,9 @@ export const LimitUpLadder: React.FC<LimitUpLadderProps> = ({
   onChangeSortBy,
   activeStockCode,
   onPickStock,
+  onOpenWorkbenchQueue,
   onOpenConcept,
+  onOpenPeriodImport,
 }) => {
   const [expandFirstBoard, setExpandFirstBoard] = useState(false);
   const [expandBroken, setExpandBroken] = useState(false);
@@ -80,11 +96,13 @@ export const LimitUpLadder: React.FC<LimitUpLadderProps> = ({
   const [lossTab, setLossTab] = useState<'broken' | 'auction' | 'prev_lb' | 'dt'>('broken');
   const [brokenSort, setBrokenSort] = useState<'core' | 'drawdown' | 'times'>('core');
 
-  // Live full-market limit-up pool mode & flat list view toggle
+  // Live full-market limit-up pool mode & 3 view modes (ladder / concept echelon / flat list)
   const [liveMode, setLiveMode] = useState<boolean>(() => isTradingHoursNow());
   const [liveData, setLiveData] = useState<LiveZtLadderResponse | null>(null);
   const [liveLoading, setLiveLoading] = useState(false);
-  const [viewMode, setViewMode] = useState<'ladder' | 'list'>('ladder');
+  const [viewMode, setViewMode] = useState<'ladder' | 'concept' | 'list'>('ladder');
+  const [conceptFilterText, setConceptFilterText] = useState('');
+  const [expandSingleConceptGroups, setExpandSingleConceptGroups] = useState(false);
 
   const fetchLive = () => {
     setLiveLoading(true);
@@ -166,6 +184,128 @@ export const LimitUpLadder: React.FC<LimitUpLadderProps> = ({
     const title = selectedTheme ? `题材: ${selectedTheme.name}` : '当日涨停梯队';
     onPickStock(stock.ts_code, ladderQueue, title);
   };
+
+  // Build Same-Concept / Same-Module Internal Echelon Tree for `按概念梳理` view
+  const conceptEchelons = useMemo(() => {
+    const allStocks = (effectiveLadder?.items || []).filter((s) =>
+      selectedTheme ? selectedTheme.tsCodes.has(s.ts_code) : true,
+    );
+    if (allStocks.length === 0) return [];
+
+    const stockByCode = new Map<string, LimitUpStock>();
+    for (const s of allStocks) stockByCode.set(s.ts_code, s);
+    const brokenList = effectiveBroken?.intraday_broken || [];
+
+    type ConceptGroup = {
+      name: string;
+      subThemes: string[];
+      healthTag?: string;
+      totalAmountYi?: number;
+      activeDays?: number;
+      stocks: LimitUpStock[];
+      tiers: Array<{ lianban: number; stocks: LimitUpStock[] }>;
+      brokenStocks: IntradayBrokenItem[];
+      maxBoard: number;
+      totalSealWan: number;
+      isFallback?: boolean;
+    };
+
+    const groups: ConceptGroup[] = [];
+    const covered = new Set<string>();
+
+    const buildTiers = (arr: LimitUpStock[]) => {
+      const byLb = new Map<number, LimitUpStock[]>();
+      for (const s of arr) {
+        const lb = s.lianban_days || 1;
+        if (!byLb.has(lb)) byLb.set(lb, []);
+        byLb.get(lb)!.push(s);
+      }
+      return Array.from(byLb.entries())
+        .sort((a, b) => b[0] - a[0])
+        .map(([lianban, stks]) => ({
+          lianban,
+          stocks: [...stks].sort(
+            (a, b) =>
+              (a.first_seal_hhmm || '99:99').localeCompare(b.first_seal_hhmm || '99:99') ||
+              (b.seal_amount || 0) - (a.seal_amount || 0),
+          ),
+        }));
+    };
+
+    const matchBroken = (gName: string, subThemes: string[]) => {
+      const kws = [gName, ...subThemes].filter((k) => k && k.length >= 2);
+      if (kws.length === 0) return [];
+      return brokenList.filter((b) => {
+        const blob = `${b.kpl_theme || ''} ${b.industry || ''}`;
+        return kws.some((kw) => blob.includes(kw));
+      });
+    };
+
+    // 1. Primary buckets from `themes.themes` (cluster / industry / concept aware!)
+    if (themes?.themes && themes.themes.length > 0) {
+      for (const th of themes.themes) {
+        const stks = th.ts_codes
+          .map((c) => stockByCode.get(c))
+          .filter((x): x is LimitUpStock => Boolean(x));
+        if (stks.length === 0) continue;
+        stks.forEach((s) => covered.add(s.ts_code));
+        groups.push({
+          name: th.theme_name,
+          subThemes: th.sub_themes || [],
+          healthTag: th.health_tag,
+          totalAmountYi: th.total_amount_yi,
+          activeDays: th.active_days,
+          stocks: stks,
+          tiers: buildTiers(stks),
+          brokenStocks: matchBroken(th.theme_name, th.sub_themes || []),
+          maxBoard: Math.max(...stks.map((s) => s.lianban_days || 1)),
+          totalSealWan: stks.reduce((acc, s) => acc + (s.seal_amount || 0), 0),
+        });
+      }
+    }
+
+    // 2. Group remaining uncovered limit-up stocks by their primary reason/industry so none are missed
+    const leftovers = allStocks.filter((s) => !covered.has(s.ts_code));
+    if (leftovers.length > 0) {
+      const byBucket = new Map<string, LimitUpStock[]>();
+      for (const s of leftovers) {
+        const key =
+          themeLevel === 'industry'
+            ? s.industry || '其他行业'
+            : (s.reason_themes && s.reason_themes[0]) || s.industry || '独立题材与个股';
+        if (!byBucket.has(key)) byBucket.set(key, []);
+        byBucket.get(key)!.push(s);
+      }
+      for (const [bName, stks] of byBucket.entries()) {
+        groups.push({
+          name: bName,
+          subThemes: [],
+          stocks: stks,
+          tiers: buildTiers(stks),
+          brokenStocks: matchBroken(bName, []),
+          maxBoard: Math.max(...stks.map((s) => s.lianban_days || 1)),
+          totalSealWan: stks.reduce((acc, s) => acc + (s.seal_amount || 0), 0),
+          isFallback: stks.length === 1,
+        });
+      }
+    }
+
+    groups.sort(
+      (a, b) =>
+        b.stocks.length - a.stocks.length ||
+        b.maxBoard - a.maxBoard ||
+        (b.totalAmountYi || 0) - (a.totalAmountYi || 0),
+    );
+
+    const kw = conceptFilterText.trim().toLowerCase();
+    if (!kw) return groups;
+    return groups.filter(
+      (g) =>
+        g.name.toLowerCase().includes(kw) ||
+        g.subThemes.some((t) => t.toLowerCase().includes(kw)) ||
+        g.stocks.some((s) => s.name.toLowerCase().includes(kw) || s.ts_code.toLowerCase().includes(kw)),
+    );
+  }, [effectiveLadder, effectiveBroken, themes, themeLevel, selectedTheme, conceptFilterText]);
 
   const visibleBroken = expandBroken ? sortedBroken : sortedBroken.slice(0, 9);
 
@@ -608,7 +748,7 @@ export const LimitUpLadder: React.FC<LimitUpLadderProps> = ({
               </button>
             )}
 
-            {/* Ladder vs Flat List Switch */}
+            {/* Ladder vs Concept Echelon Tree vs Flat List Switch */}
             <div className="flex items-center bg-terminal-bg rounded-md border border-terminal-border p-0.5 text-[11px]">
               <button
                 onClick={() => setViewMode('ladder')}
@@ -616,7 +756,18 @@ export const LimitUpLadder: React.FC<LimitUpLadderProps> = ({
                   viewMode === 'ladder' ? 'bg-red-500/20 text-red-200 font-semibold' : 'text-slate-500 hover:text-slate-200'
                 }`}
               >
-                <Layers className="w-3 h-3" /> 梯队
+                <Layers className="w-3 h-3" /> 连板梯队
+              </button>
+              <button
+                onClick={() => setViewMode('concept')}
+                className={`px-2 py-0.5 rounded inline-flex items-center gap-1 transition ${
+                  viewMode === 'concept'
+                    ? 'bg-amber-500/20 text-amber-200 font-semibold'
+                    : 'text-slate-400 hover:text-amber-200'
+                }`}
+                title="按概念/板块梳理当日所有涨停股的内部高→低梯队，支持一键将周期同概念涨停加入自选"
+              >
+                <Network className="w-3 h-3" /> 按概念梳理
               </button>
               <button
                 onClick={() => setViewMode('list')}
@@ -754,11 +905,267 @@ export const LimitUpLadder: React.FC<LimitUpLadderProps> = ({
           </div>
         )}
 
-        {/* Tiers OR Flat Sortable Limit-Up List */}
+        {/* Tiers OR Same-Concept Echelon Tree OR Flat Sortable Limit-Up List */}
         <div className="p-3 space-y-3">
           {!effectiveLadder || effectiveLadder.items.length === 0 ? (
             <div className="py-12 text-center text-xs text-slate-500">
               {liveLoading ? '正在拉取全市场实时涨停池...' : '当前筛选条件下无涨停记录'}
+            </div>
+          ) : viewMode === 'concept' ? (
+            <div className="space-y-3">
+              {/* Concept Grouping Toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-terminal-bg/80 border border-terminal-border text-xs">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-amber-300 font-semibold flex items-center gap-1">
+                    <Network className="w-3.5 h-3.5" />
+                    概念/板块梯队梳理 ({conceptEchelons.length} 个模块)
+                  </span>
+                  {onChangeThemeLevel && (
+                    <div className="flex items-center bg-terminal-surface rounded-md border border-terminal-border p-0.5 text-[11px]">
+                      {[
+                        { k: 'reason' as const, l: '主因聚类' },
+                        { k: 'concept' as const, l: '细分概念' },
+                        { k: 'industry' as const, l: '所属行业' },
+                      ].map((lv) => (
+                        <button
+                          key={lv.k}
+                          onClick={() => onChangeThemeLevel(lv.k)}
+                          className={`px-2 py-0.5 rounded transition ${
+                            themeLevel === lv.k
+                              ? 'bg-amber-500/20 text-amber-200 font-semibold'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {lv.l}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-terminal-surface border border-terminal-border">
+                    <Search className="w-3.5 h-3.5 text-slate-400" />
+                    <input
+                      value={conceptFilterText}
+                      onChange={(e) => setConceptFilterText(e.target.value)}
+                      placeholder="过滤概念或个股..."
+                      className="bg-transparent text-xs text-slate-100 placeholder-slate-500 focus:outline-none w-32 sm:w-44"
+                    />
+                  </div>
+                  {onOpenPeriodImport && (
+                    <button
+                      onClick={() => onOpenPeriodImport(conceptEchelons[0]?.name || '')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/45 font-medium transition"
+                    >
+                      <FolderPlus className="w-3.5 h-3.5" />
+                      自定义周期入自选
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {conceptEchelons.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-500">未找到匹配的概念或板块模块</div>
+              ) : (
+                <>
+                  {conceptEchelons
+                    .filter((g) => expandSingleConceptGroups || conceptFilterText.trim() || g.stocks.length >= 2)
+                    .map((grp) => {
+                      const grpQueue: QueueItem[] = grp.stocks.map((s) => ({
+                        ts_code: s.ts_code,
+                        name: s.name,
+                        badge: s.lianban_days > 1 ? `${s.lianban_days}板` : '首板',
+                        pct_chg: s.pct_chg,
+                        subtext: s.reason,
+                      }));
+                      return (
+                        <div
+                          key={grp.name}
+                          className="rounded-xl border border-terminal-border bg-terminal-bg/65 overflow-hidden"
+                        >
+                          {/* Concept Block Header */}
+                          <div className="px-3.5 py-2 border-b border-terminal-border/80 bg-terminal-elevated/45 flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 flex-wrap min-w-0">
+                              <span className="font-bold text-sm text-slate-100">{grp.name}</span>
+                              <span className="font-mono text-xs font-bold text-red-400">
+                                {grp.stocks.length}家涨停
+                              </span>
+                              <span className="font-mono text-xs text-amber-300">
+                                最高{grp.maxBoard}板
+                              </span>
+                              {grp.totalAmountYi != null && grp.totalAmountYi > 0 && (
+                                <span className="font-mono text-[11px] text-cyan-300">
+                                  吸金{grp.totalAmountYi.toFixed(1)}亿
+                                </span>
+                              )}
+                              {grp.brokenStocks.length > 0 && (
+                                <span className="font-mono text-[11px] text-amber-400">
+                                  炸{grp.brokenStocks.length}
+                                </span>
+                              )}
+                              {grp.healthTag && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-500/15 text-red-200 border border-red-500/35">
+                                  {grp.healthTag}
+                                </span>
+                              )}
+                              {grp.subThemes.length > 0 && (
+                                <span className="text-[10px] text-slate-400 hidden xl:inline truncate max-w-[260px]">
+                                  含：{grp.subThemes.join(' / ')}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0 text-[11px]">
+                              {onOpenPeriodImport && (
+                                <button
+                                  onClick={() => onOpenPeriodImport(grp.name)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-500/18 hover:bg-amber-500/30 text-amber-200 border border-amber-500/45 font-medium transition"
+                                  title={`梳理「${grp.name}」近N日全部涨停梯队并一键加入自选分组`}
+                                >
+                                  <FolderPlus className="w-3 h-3" />
+                                  周期涨停入自选
+                                </button>
+                              )}
+                              {onOpenWorkbenchQueue && grpQueue.length > 0 && (
+                                <button
+                                  onClick={() =>
+                                    onOpenWorkbenchQueue(grpQueue[0].ts_code, grpQueue, `概念梯队: ${grp.name}`)
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-red-500/15 hover:bg-red-500/25 text-red-200 border border-red-500/40 transition"
+                                  title="把该概念今日涨停梯队整组送入极速看图逐只过图"
+                                >
+                                  整组刷图
+                                  <ArrowUpRight className="w-3 h-3" />
+                                </button>
+                              )}
+                              {onOpenConcept && (
+                                <button
+                                  onClick={() => onOpenConcept(grp.name)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-terminal-surface hover:bg-terminal-hover text-slate-300 border border-terminal-border transition"
+                                  title="查看该概念全部A股成分（含未涨停补涨股）"
+                                >
+                                  <Layers className="w-3 h-3" />
+                                  全成分
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Internal Vertical Echelons (Highest Board -> 2-Board -> First-Board) */}
+                          <div className="p-2.5 space-y-2">
+                            {grp.tiers.map((t) => {
+                              const tBadge =
+                                t.lianban >= 4
+                                  ? 'bg-gradient-to-r from-amber-500/30 to-red-500/30 text-amber-200 border-amber-400/50'
+                                  : t.lianban >= 2
+                                  ? 'bg-red-500/20 text-red-200 border-red-500/40'
+                                  : 'bg-slate-800 text-slate-200 border-slate-700';
+                              return (
+                                <div key={t.lianban} className="flex flex-col sm:flex-row sm:items-start gap-2">
+                                  <div className="sm:w-20 shrink-0 pt-0.5 flex sm:flex-col items-center sm:items-start gap-1">
+                                    <span
+                                      className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold font-mono border ${tBadge}`}
+                                    >
+                                      {t.lianban > 1 ? `${t.lianban}连板` : '首板'}
+                                    </span>
+                                    <span className="text-[10px] font-mono text-slate-500">
+                                      {t.stocks.length} 家
+                                    </span>
+                                  </div>
+
+                                  <div className="flex-1 grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-1.5">
+                                    {t.stocks.map((stock) => {
+                                      const seal = sealStyleMeta(stock.seal_style);
+                                      const board = boardBadgeMeta(stock.board_type, stock.is_st);
+                                      const isActive = activeStockCode === stock.ts_code;
+                                      return (
+                                        <button
+                                          key={stock.ts_code}
+                                          onClick={() =>
+                                            onPickStock(stock.ts_code, grpQueue, `概念梯队: ${grp.name}`)
+                                          }
+                                          className={`text-left rounded-lg px-2.5 py-2 border transition ${
+                                            isActive
+                                              ? 'bg-red-500/15 border-red-500/60'
+                                              : 'bg-terminal-surface/90 border-terminal-border hover:border-amber-500/50 hover:bg-terminal-elevated'
+                                          }`}
+                                        >
+                                          <div className="flex items-center justify-between gap-1">
+                                            <div className="flex items-center gap-1.5 min-w-0">
+                                              <span className="font-semibold text-xs text-slate-100 truncate">
+                                                {stock.name}
+                                              </span>
+                                              <span className="font-mono text-[10px] text-slate-500">
+                                                {stock.ts_code.split('.')[0]}
+                                              </span>
+                                              {board && (
+                                                <span className={`text-[9px] px-1 rounded border ${board.cls}`}>
+                                                  {board.label}
+                                                </span>
+                                              )}
+                                              <span className={`text-[9px] px-1 rounded border ${seal.cls}`}>
+                                                {seal.label}
+                                              </span>
+                                            </div>
+                                            <span className="font-mono text-[11px] text-slate-400 shrink-0">
+                                              {stock.first_seal_hhmm || '--:--'}
+                                            </span>
+                                          </div>
+                                          <div className="mt-1 flex items-center justify-between text-[10px] font-mono text-slate-400">
+                                            <span className="text-amber-300">封 {fmtSealWan(stock.seal_amount)}</span>
+                                            <span>
+                                              换 {stock.turnover_rate != null ? `${stock.turnover_rate.toFixed(1)}%` : '--'}
+                                            </span>
+                                            <span>
+                                              {stock.circ_mv != null ? `${stock.circ_mv.toFixed(0)}亿` : '--'}
+                                            </span>
+                                          </div>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            })}
+
+                            {/* Same-concept intraday broken stocks strip */}
+                            {grp.brokenStocks.length > 0 && (
+                              <div className="pt-1.5 border-t border-terminal-border/50 flex flex-wrap items-center gap-1.5 text-[11px]">
+                                <span className="text-amber-400 font-semibold shrink-0">同概念炸板:</span>
+                                {grp.brokenStocks.slice(0, 6).map((b) => (
+                                  <button
+                                    key={b.ts_code}
+                                    onClick={() => onPickStock(b.ts_code, brokenQueue, `概念炸板: ${grp.name}`)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/35 text-slate-200 transition"
+                                  >
+                                    <span>{b.name}</span>
+                                    <span className={`font-mono font-semibold ${pctColorClass(b.pct_chg)}`}>
+                                      {fmtPct(b.pct_chg, 1)}
+                                    </span>
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                  {!conceptFilterText.trim() && conceptEchelons.some((g) => g.stocks.length < 2) && (
+                    <div className="text-center pt-1">
+                      <button
+                        onClick={() => setExpandSingleConceptGroups((v) => !v)}
+                        className="text-xs text-amber-400 hover:text-amber-300 transition"
+                      >
+                        {expandSingleConceptGroups
+                          ? '收起单只独苗概念'
+                          : `展开其余单只独苗概念 (${conceptEchelons.filter((g) => g.stocks.length < 2).length} 个)`}
+                      </button>
+                    </div>
+                  )}
+                </>
+              )}
             </div>
           ) : viewMode === 'list' ? (
             <div className="overflow-x-auto -mx-3">

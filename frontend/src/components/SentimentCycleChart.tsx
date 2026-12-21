@@ -72,20 +72,20 @@ export const SentimentCycleChart: React.FC<SentimentCycleChartProps> = ({
         },
       },
       legend: {
-        top: 3,
+        top: 4,
         left: 'center',
-        textStyle: { color: '#94A3B8', fontSize: 11 },
-        itemWidth: 10,
-        itemHeight: 8,
+        textStyle: { color: '#CBD5E1', fontSize: 12 },
+        itemWidth: 12,
+        itemHeight: 9,
       },
-      grid: { left: 44, right: 54, top: 34, bottom: 24 },
+      grid: { left: 48, right: 56, top: 38, bottom: 26 },
       xAxis: {
         type: 'category',
         data: dates,
         axisLine: { lineStyle: { color: '#232C3F' } },
         axisLabel: {
-          color: '#64748B',
-          fontSize: 10,
+          color: '#94A3B8',
+          fontSize: 11,
           formatter: (val: string) => val.slice(5),
         },
       },
@@ -93,16 +93,16 @@ export const SentimentCycleChart: React.FC<SentimentCycleChartProps> = ({
         {
           type: 'value',
           name: '家数',
-          nameTextStyle: { color: '#64748B', fontSize: 10 },
+          nameTextStyle: { color: '#94A3B8', fontSize: 11 },
           splitLine: { lineStyle: { color: '#1A2233' } },
-          axisLabel: { color: '#64748B', fontSize: 10 },
+          axisLabel: { color: '#94A3B8', fontSize: 11 },
         },
         {
           type: 'value',
           name: '高度/溢价%',
-          nameTextStyle: { color: '#64748B', fontSize: 10 },
+          nameTextStyle: { color: '#94A3B8', fontSize: 11 },
           splitLine: { show: false },
-          axisLabel: { color: '#64748B', fontSize: 10 },
+          axisLabel: { color: '#94A3B8', fontSize: 11 },
         },
       ],
       series: [
@@ -199,7 +199,7 @@ export const SentimentCycleChart: React.FC<SentimentCycleChartProps> = ({
         </div>
       </div>
 
-      {!collapsed && <div ref={containerRef} className="w-full h-52" />}
+      {!collapsed && <div ref={containerRef} className="w-full h-56 2xl:h-64" />}
     </section>
   );
 };

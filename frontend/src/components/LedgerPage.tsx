@@ -206,7 +206,7 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ tradeDate, onOpenStock }
   const s = analytics?.summary || {};
 
   return (
-    <div className="max-w-[1720px] mx-auto space-y-3">
+    <div className="max-w-[2460px] mx-auto space-y-3">
       {/* Top Import & Manual Entry Bar */}
       <div className="rounded-xl bg-terminal-surface border border-terminal-border p-3.5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">

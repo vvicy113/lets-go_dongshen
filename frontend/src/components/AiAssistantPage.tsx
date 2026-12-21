@@ -184,7 +184,7 @@ export const AiAssistantPage: React.FC<AiAssistantPageProps> = ({
   const hasTsCodeCol = Boolean(nlResult?.columns?.includes('ts_code'));
 
   return (
-    <div className="max-w-[1720px] mx-auto space-y-3">
+    <div className="max-w-[2460px] mx-auto space-y-3">
       <div>
         <h1 className="text-lg font-bold text-slate-100 flex items-center gap-2">
           <Bot className="w-5 h-5 text-amber-400" />

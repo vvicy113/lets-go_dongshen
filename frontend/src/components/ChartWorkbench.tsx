@@ -16,6 +16,7 @@ import {
   Tag,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { useViewportMetrics } from '../hooks/useDisplayScale';
 import type {
   IntradayResponse,
   KlineBar,
@@ -102,6 +103,7 @@ export const ChartWorkbench: React.FC<ChartWorkbenchProps> = ({
 
   const [noteText, setNoteText] = useState('');
   const [noteSaved, setNoteSaved] = useState('');
+  const { workbenchChartHeight, compareTileHeight } = useViewportMetrics();
 
   const activeIdx = queue.findIndex((q) => q.ts_code === tsCode);
 
@@ -516,7 +518,10 @@ export const ChartWorkbench: React.FC<ChartWorkbenchProps> = ({
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-2.5 items-start">
             <div className="xl:col-span-7">
               {loading && !bundle ? (
-                <div className="rounded-xl bg-terminal-surface border border-terminal-border flex items-center justify-center text-xs text-slate-500 h-[475px]">
+                <div
+                  className="rounded-xl bg-terminal-surface border border-terminal-border flex items-center justify-center text-xs text-slate-500"
+                  style={{ height: workbenchChartHeight }}
+                >
                   正在加载 {tsCode} K线...
                 </div>
               ) : (
@@ -533,7 +538,7 @@ export const ChartWorkbench: React.FC<ChartWorkbenchProps> = ({
                     showZtMarkers={showZt}
                     showExtraMarkers={showExtraMarks}
                     subMode={subMode}
-                    height={475}
+                    height={workbenchChartHeight}
                     selectedIntradayDate={intradayDate}
                     onSelectBarDate={(d) => setIntradayDate(d)}
                   />
@@ -555,7 +560,7 @@ export const ChartWorkbench: React.FC<ChartWorkbenchProps> = ({
               <IntradayChartCanvas
                 mode="intraday"
                 intraday={intraday}
-                height={intradayDate !== tradeDate ? 438 : 475}
+                height={intradayDate !== tradeDate ? Math.max(400, workbenchChartHeight - 36) : workbenchChartHeight}
               />
             </div>
           </div>
@@ -586,17 +591,20 @@ export const ChartWorkbench: React.FC<ChartWorkbenchProps> = ({
                       </span>
                     )}
                   </div>
-                  <IntradayChartCanvas mode="intraday" intraday={it} height={220} />
+                  <IntradayChartCanvas mode="intraday" intraday={it} height={compareTileHeight} />
                 </div>
               ))}
             </div>
           </div>
         ) : period === 'intraday' ? (
-          <IntradayChartCanvas mode="intraday" intraday={intraday} height={475} />
+          <IntradayChartCanvas mode="intraday" intraday={intraday} height={workbenchChartHeight} />
         ) : period === '5min' || period === '15min' || period === '30min' || period === '60min' ? (
-          <IntradayChartCanvas mode="minute" minuteData={minuteData} height={475} />
+          <IntradayChartCanvas mode="minute" minuteData={minuteData} height={workbenchChartHeight} />
         ) : loading && !bundle ? (
-          <div className="flex-1 rounded-xl bg-terminal-surface border border-terminal-border flex items-center justify-center text-xs text-slate-500 min-h-[480px]">
+          <div
+            className="flex-1 rounded-xl bg-terminal-surface border border-terminal-border flex items-center justify-center text-xs text-slate-500"
+            style={{ minHeight: workbenchChartHeight }}
+          >
             正在加载 {tsCode} K线...
           </div>
         ) : (
@@ -613,7 +621,7 @@ export const ChartWorkbench: React.FC<ChartWorkbenchProps> = ({
               showZtMarkers={showZt}
               showExtraMarkers={showExtraMarks}
               subMode={subMode}
-              height={475}
+              height={workbenchChartHeight}
               selectedIntradayDate={intradayDate}
               onSelectBarDate={(d) => {
                 setIntradayDate(d);

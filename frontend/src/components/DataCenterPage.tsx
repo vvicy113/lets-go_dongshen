@@ -174,7 +174,7 @@ export const DataCenterPage: React.FC<DataCenterPageProps> = ({ onDataRefreshed 
   const isRunning = activeJob?.status === 'running' || activeJob?.status === 'queued';
 
   return (
-    <div className="max-w-6xl mx-auto space-y-4">
+    <div className="max-w-[2280px] mx-auto space-y-4">
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div>
           <h1 className="text-lg font-bold text-slate-100 flex items-center gap-2">

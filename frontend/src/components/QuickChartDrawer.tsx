@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { useViewportMetrics } from '../hooks/useDisplayScale';
 import type {
   IntradayResponse,
   KlineBar,
@@ -77,6 +78,7 @@ export const QuickChartDrawer: React.FC<QuickChartDrawerProps> = ({
   const [showBoll, setShowBoll] = useState(false);
   const [showZt, setShowZt] = useState(true);
   const [subMode, setSubMode] = useState<'vol' | 'macd'>('vol');
+  const { drawerChartHeight } = useViewportMetrics();
 
   const currentIdx = tsCode ? queue.findIndex((q) => q.ts_code === tsCode) : -1;
 
@@ -197,7 +199,7 @@ export const QuickChartDrawer: React.FC<QuickChartDrawerProps> = ({
   const boardBadge = bundle ? boardBadgeMeta(bundle.stock.board, bundle.stock.is_st) : null;
 
   return (
-    <div className="fixed inset-y-0 right-0 w-full max-w-[840px] bg-terminal-surface border-l border-terminal-border shadow-2xl z-40 flex flex-col">
+    <div className="fixed inset-y-0 right-0 w-full max-w-[880px] 2xl:max-w-[1140px] bg-terminal-surface border-l border-terminal-border shadow-2xl z-40 flex flex-col">
       {/* Header */}
       <div className="px-4 py-2.5 border-b border-terminal-border flex items-center justify-between gap-2 bg-terminal-elevated/60">
         <div className="flex items-center gap-2 min-w-0">
@@ -359,11 +361,16 @@ export const QuickChartDrawer: React.FC<QuickChartDrawerProps> = ({
       {/* Body */}
       <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
         {period === 'intraday' ? (
-          <IntradayChartCanvas mode="intraday" intraday={intraday} height={415} />
+          <IntradayChartCanvas mode="intraday" intraday={intraday} height={drawerChartHeight} />
         ) : period === '5min' || period === '15min' ? (
-          <IntradayChartCanvas mode="minute" minuteData={minuteData} height={415} />
+          <IntradayChartCanvas mode="minute" minuteData={minuteData} height={drawerChartHeight} />
         ) : loading && !bundle ? (
-          <div className="h-[415px] flex items-center justify-center text-xs text-slate-500">加载 K 线中...</div>
+          <div
+            className="flex items-center justify-center text-xs text-slate-500"
+            style={{ height: drawerChartHeight }}
+          >
+            加载 K 线中...
+          </div>
         ) : (
           bundle && (
             <KlineChartCanvas
@@ -374,7 +381,7 @@ export const QuickChartDrawer: React.FC<QuickChartDrawerProps> = ({
               showBoll={showBoll}
               showZtMarkers={showZt}
               subMode={subMode}
-              height={415}
+              height={drawerChartHeight}
             />
           )
         )}

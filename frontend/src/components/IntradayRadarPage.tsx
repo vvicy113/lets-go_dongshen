@@ -236,7 +236,7 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
     (plansBundle?.plans && plansBundle.plans.length > 0) || Boolean(plansBundle?.latest_diary_plan?.tomorrow_plan);
 
   return (
-    <div className="max-w-[1720px] mx-auto space-y-3">
+    <div className="max-w-[2460px] mx-auto space-y-3">
       {/* Custom Group Focus Banner (when sent from Watchlist / Auto-Groups) */}
       {customPool && (
         <div className="rounded-xl bg-amber-500/12 border border-amber-500/45 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">

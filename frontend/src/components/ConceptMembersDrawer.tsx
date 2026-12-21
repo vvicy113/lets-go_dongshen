@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Flame,
+  FolderPlus,
   Layers,
   Radio,
   RefreshCw,
@@ -29,6 +30,7 @@ interface ConceptMembersDrawerProps {
   onChangeConcept: (name: string) => void;
   onClose: () => void;
   onSelectStock: (tsCode: string, queue: QueueItem[], queueTitle: string) => void;
+  onOpenPeriodImport?: (conceptName: string) => void;
 }
 
 type StatusFilter = 'all' | 'zt' | 'broken' | 'surge' | 'low';
@@ -49,6 +51,7 @@ export const ConceptMembersDrawer: React.FC<ConceptMembersDrawerProps> = ({
   onChangeConcept,
   onClose,
   onSelectStock,
+  onOpenPeriodImport,
 }) => {
   const [data, setData] = useState<ConceptMembersResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -192,7 +195,7 @@ export const ConceptMembersDrawer: React.FC<ConceptMembersDrawerProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-[1px]" onClick={onClose}>
       <div
-        className="w-full max-w-[980px] h-full bg-terminal-surface border-l border-terminal-border shadow-2xl flex flex-col"
+        className="w-full max-w-[1020px] 2xl:max-w-[1300px] h-full bg-terminal-surface border-l border-terminal-border shadow-2xl flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -257,6 +260,17 @@ export const ConceptMembersDrawer: React.FC<ConceptMembersDrawerProps> = ({
                 </div>
               )}
             </div>
+
+            {onOpenPeriodImport && (
+              <button
+                onClick={() => onOpenPeriodImport(data?.matched_name || conceptName)}
+                className="px-2.5 py-1 rounded-md text-xs font-medium border bg-amber-500/18 hover:bg-amber-500/30 text-amber-200 border-amber-500/45 inline-flex items-center gap-1 transition"
+                title="将该概念一段时间内的涨停股批量加入同一个自选分组"
+              >
+                <FolderPlus className="w-3.5 h-3.5" />
+                周期涨停入自选
+              </button>
+            )}
 
             <button
               onClick={() => setLive((v) => !v)}

@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   History,
+  Monitor,
   Radio,
   RefreshCw,
   Search,
@@ -16,6 +17,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { DISPLAY_SCALE_OPTIONS, type DisplayScaleMode } from '../hooks/useDisplayScale';
 import type { NavEntry } from '../hooks/useNavHistory';
 import type { ConceptTagItem, DatesResponse, SearchStockItem } from '../types/market';
 import { boardBadgeMeta, weekdayLabel } from '../utils/format';
@@ -37,6 +39,9 @@ interface TopBarProps {
   onToggleLiveMode?: () => void;
   onChangeAutoRefresh?: (sec: 0 | 5 | 10) => void;
   onManualRefresh?: () => void;
+  displayScaleMode?: DisplayScaleMode;
+  displayScalePct?: number;
+  onChangeDisplayScale?: (mode: DisplayScaleMode) => void;
   navEntries?: NavEntry[];
   navCursor?: number;
   canGoBack?: boolean;
@@ -73,6 +78,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleLiveMode,
   onChangeAutoRefresh,
   onManualRefresh,
+  displayScaleMode = 'auto',
+  displayScalePct = 100,
+  onChangeDisplayScale,
   navEntries = [],
   navCursor = -1,
   canGoBack = false,
@@ -86,9 +94,11 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [conceptResults, setConceptResults] = useState<ConceptTagItem[]>([]);
   const [openSearch, setOpenSearch] = useState(false);
   const [openTrail, setOpenTrail] = useState(false);
+  const [openScale, setOpenScale] = useState(false);
   const [activeIdx, setActiveIdx] = useState(0);
   const searchBoxRef = useRef<HTMLDivElement>(null);
   const trailBoxRef = useRef<HTMLDivElement>(null);
+  const scaleBoxRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   // Global Cmd/Ctrl+K shortcut
@@ -112,6 +122,9 @@ export const TopBar: React.FC<TopBarProps> = ({
       }
       if (trailBoxRef.current && !trailBoxRef.current.contains(e.target as Node)) {
         setOpenTrail(false);
+      }
+      if (scaleBoxRef.current && !scaleBoxRef.current.contains(e.target as Node)) {
+        setOpenScale(false);
       }
     };
     document.addEventListener('mousedown', onClick);
@@ -439,8 +452,58 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
       </div>
 
-      {/* Right Tools: Spoiler-Free Toggle + Global Search */}
-      <div className="flex items-center gap-2 shrink-0">
+      {/* Right Tools: Display Scale + Spoiler-Free Toggle + Global Search */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        {onChangeDisplayScale && (
+          <div ref={scaleBoxRef} className="relative">
+            <button
+              onClick={() => setOpenScale((v) => !v)}
+              className={`flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 transition ${
+                displayScaleMode !== 'standard'
+                  ? 'bg-cyan-500/12 text-cyan-200 border-cyan-500/40 hover:bg-cyan-500/20'
+                  : 'bg-terminal-bg text-slate-400 border-terminal-border hover:text-slate-200 hover:border-slate-600'
+              }`}
+              title={`27寸大屏显示缩放调节（当前 ${displayScalePct}%）`}
+            >
+              <Monitor className="w-3.5 h-3.5 shrink-0 text-cyan-400" />
+              <span className="font-mono text-[11px]">{displayScalePct}%</span>
+            </button>
+            {openScale && (
+              <div className="absolute right-0 top-full mt-1.5 w-64 bg-terminal-surface border border-terminal-border rounded-lg shadow-2xl overflow-hidden z-50">
+                <div className="px-3 py-2 border-b border-terminal-border bg-terminal-elevated/60 flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-100">屏幕适配 / 字号缩放</span>
+                  <span className="font-mono text-[10px] text-cyan-300">当前 {displayScalePct}%</span>
+                </div>
+                <div className="p-1.5 space-y-1">
+                  {DISPLAY_SCALE_OPTIONS.map((opt) => {
+                    const active = displayScaleMode === opt.mode;
+                    return (
+                      <button
+                        key={opt.mode}
+                        onClick={() => {
+                          onChangeDisplayScale(opt.mode);
+                          setOpenScale(false);
+                        }}
+                        className={`w-full text-left px-2.5 py-2 rounded-md border transition ${
+                          active
+                            ? 'bg-cyan-500/15 border-cyan-500/50 text-cyan-100'
+                            : 'bg-terminal-bg/60 border-transparent text-slate-300 hover:bg-terminal-hover'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-xs font-semibold">
+                          <span>{opt.label}</span>
+                          {active && <span className="text-[10px] text-cyan-300">已启用</span>}
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-0.5">{opt.desc}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         <button
           onClick={onToggleSpoilerFree}
           className={`flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 transition ${

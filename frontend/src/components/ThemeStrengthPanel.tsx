@@ -1,5 +1,5 @@
 import React from 'react';
-import { Compass, Crown, Layers, LayoutGrid } from 'lucide-react';
+import { Compass, Crown, FolderPlus, Layers, LayoutGrid } from 'lucide-react';
 import type { ThemeStrengthItem, ThemeStrengthResponse } from '../types/market';
 import { fmtSealWan } from '../utils/format';
 
@@ -16,6 +16,7 @@ interface ThemeStrengthPanelProps {
   onSelectLeader: (tsCode: string, name: string) => void;
   onCompareThemeIntraday?: (theme: ThemeStrengthItem) => void;
   onOpenConcept?: (conceptName: string) => void;
+  onOpenPeriodImport?: (conceptName: string) => void;
 }
 
 function heatCellClass(count: number): string {
@@ -46,6 +47,7 @@ export const ThemeStrengthPanel: React.FC<ThemeStrengthPanelProps> = ({
   onSelectLeader,
   onCompareThemeIntraday,
   onOpenConcept,
+  onOpenPeriodImport,
 }) => {
   return (
     <div className="rounded-xl bg-terminal-surface border border-terminal-border overflow-hidden flex flex-col">
@@ -115,7 +117,7 @@ export const ThemeStrengthPanel: React.FC<ThemeStrengthPanelProps> = ({
         </div>
       </div>
 
-      <div className="divide-y divide-terminal-border/50 max-h-[720px] overflow-y-auto">
+      <div className="divide-y divide-terminal-border/50 max-h-[calc(100vh-220px)] overflow-y-auto">
         {!data || data.themes.length === 0 ? (
           <div className="py-12 text-center text-xs text-slate-500">当日暂无题材数据</div>
         ) : (
@@ -180,6 +182,19 @@ export const ThemeStrengthPanel: React.FC<ThemeStrengthPanelProps> = ({
                     )}
                   </div>
                   <div className="flex items-center gap-1">
+                    {onOpenPeriodImport && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenPeriodImport(item.theme_name);
+                        }}
+                        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-red-500/15 hover:bg-red-500/25 text-red-200 border border-red-500/40 transition"
+                        title="梳理该题材近N日涨停梯队并一键加入自选分组"
+                      >
+                        <FolderPlus className="w-2.5 h-2.5" />
+                        入自选
+                      </button>
+                    )}
                     {onOpenConcept && (
                       <button
                         onClick={(e) => {

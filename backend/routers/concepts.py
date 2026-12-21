@@ -5,6 +5,7 @@ from fastapi import APIRouter, Query
 
 from backend.core.concept_repo import (
     get_concept_members,
+    get_concept_period_zt,
     get_stock_concepts_enriched,
     rebuild_concept_index,
     search_concepts,
@@ -49,6 +50,32 @@ def api_concept_members(
             source=source,
             live=live,
             limit=limit,
+        )
+
+
+@router.get("/period-zt")
+def api_concept_period_zt(
+    name: str = Query(..., min_length=1, max_length=60, description="Concept, clustered theme, or industry name"),
+    end_date: Optional[str] = Query(None, description="YYYY-MM-DD"),
+    start_date: Optional[str] = Query(None, description="Optional YYYY-MM-DD override"),
+    lookback_days: int = Query(10, ge=1, le=120),
+    include_broken: bool = Query(False),
+    include_st: bool = Query(False),
+    min_lianban: int = Query(1, ge=1, le=15),
+    match_mode: str = Query("focused", pattern="^(focused|broad)$"),
+):
+    """Query all limit-up (and optionally broken) stocks in a concept/sector over a date window, sorted by echelon."""
+    with db_session() as conn:
+        return get_concept_period_zt(
+            conn,
+            concept_name=name,
+            end_date=end_date,
+            start_date=start_date,
+            lookback_days=lookback_days,
+            include_broken=include_broken,
+            include_st=include_st,
+            min_lianban=min_lianban,
+            match_mode=match_mode,
         )
 
 
