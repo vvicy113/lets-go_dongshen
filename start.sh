@@ -22,4 +22,8 @@ if [ -n "$LAN_IP" ]; then
 fi
 echo "  • 局域网域名: http://${LOCAL_HOST}.local:${PORT}"
 
-exec python3 -m uvicorn backend.main:app --host "$HOST" --port "$PORT"
+PYTHON_BIN="${ROOT_DIR}/.venv/bin/python"
+if [ ! -x "$PYTHON_BIN" ]; then
+  PYTHON_BIN="$(command -v python3)"
+fi
+exec "$PYTHON_BIN" -m uvicorn backend.main:app --host "$HOST" --port "$PORT"

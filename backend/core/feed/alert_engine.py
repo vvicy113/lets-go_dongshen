@@ -37,6 +37,7 @@ class AlertEngine:
         quotes: List[Dict[str, Any]],
         trade_date: str,
         persist: bool = True,
+        warmup: bool = False,
     ) -> List[Dict[str, Any]]:
         rules = [
             dict(r)
@@ -78,6 +79,12 @@ class AlertEngine:
             bhist = self._bid_history[code]
             if bid1_amt_wan > 0:
                 bhist.append((now_ts, bid1_amt_wan))
+
+            # The first snapshot after opening or reconnecting establishes state.
+            # It must not be interpreted as a newly observed board event.
+            if warmup:
+                self._was_sealed[code] = is_lu
+                continue
 
             # Board-aware drawdown from limit-up price (works identically for 10cm, 20cm, and 30cm!)
             drop_from_limit = (
@@ -202,12 +209,14 @@ class AlertEngine:
                     )
 
         if persist and fired:
-            conn.executemany(
-                """
-                INSERT INTO alert_events (trade_date, trigger_time, ts_code, name, rule_type, message, payload_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                [
+            persisted: List[Dict[str, Any]] = []
+            for ev in fired:
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO alert_events (
+                        trade_date, trigger_time, ts_code, name, rule_type, message, payload_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
                     (
                         ev["trade_date"],
                         ev["trigger_time"],
@@ -219,9 +228,11 @@ class AlertEngine:
                             {"price": ev["payload"].get("price"), "pct_chg": ev["payload"].get("pct_chg")},
                             ensure_ascii=False,
                         ),
-                    )
-                    for ev in fired
-                ],
-            )
+                    ),
+                )
+                if cur.rowcount:
+                    ev["id"] = cur.lastrowid
+                    persisted.append(ev)
             conn.commit()
+            fired = persisted
         return fired

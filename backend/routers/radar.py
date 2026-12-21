@@ -92,10 +92,6 @@ def api_radar_snapshot(
     stk_snap = fetch_tencent_batch(watch_codes, limit_map=limit_map)
     for q in stk_snap["quotes"]:
         q["is_dynamic_mover"] = q["ts_code"] in mover_set and q["ts_code"] not in base_codes
-    today = datetime.date.today().isoformat()
-    with db_session() as conn:
-        alerts = feed_hub.alert_engine.evaluate(conn, stk_snap["quotes"], today, persist=True)
-
     return {
         "source": "tencent",
         "timestamp": stk_snap["timestamp"],
@@ -103,7 +99,8 @@ def api_radar_snapshot(
         "dynamic_mover_count": len(mover_set - set(base_codes)),
         "indices": idx_snap["quotes"],
         "quotes": stk_snap["quotes"],
-        "alerts": alerts,
+        # Snapshot reads market state only. Alert generation belongs to the WS loop.
+        "alerts": [],
     }
 
 
@@ -199,10 +196,26 @@ def api_update_alert_rule(rule_id: int, payload: AlertRuleToggle):
 
 
 @router.get("/api/radar/events")
-def api_list_alert_events(limit: int = Query(80, ge=10, le=300)):
+def api_list_alert_events(
+    trade_date: Optional[str] = Query(None, description="YYYY-MM-DD, defaults to today"),
+    after_id: int = Query(0, ge=0),
+    limit: int = Query(5000, ge=10, le=20000),
+):
+    target_date = trade_date or datetime.date.today().isoformat()
     with db_session() as conn:
-        rows = conn.execute("SELECT * FROM alert_events ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-    return {"items": [dict(r) for r in rows]}
+        rows = conn.execute(
+            """
+            SELECT * FROM alert_events
+            WHERE trade_date = ?
+              AND trigger_time >= '09:15:00'
+              AND trigger_time <= '15:05:00'
+              AND id > ?
+            ORDER BY id ASC
+            LIMIT ?
+            """,
+            (target_date, after_id, limit),
+        ).fetchall()
+    return {"trade_date": target_date, "items": [dict(r) for r in rows]}
 
 
 @router.websocket("/ws/feed")

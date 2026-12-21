@@ -780,6 +780,12 @@ export interface WatchlistItem {
   tag: string;
   remark: string;
   status_badge: string;
+  limit_up_meta?: {
+    lianban_days: number;
+    first_seal_time: string;
+    seal_amount: number | null;
+    open_times: number;
+  } | null;
   risk_ann_count: number;
 }
 
