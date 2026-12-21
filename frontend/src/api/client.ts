@@ -389,7 +389,14 @@ export const api = {
   getAlertRules: () => getJson<{ items: Array<any> }>('/api/radar/rules'),
   toggleAlertRule: (ruleId: number, enabled: boolean) =>
     sendJson<{ ok: boolean }>(`/api/radar/rules/${ruleId}`, 'PATCH', { enabled }),
-  getAlertEvents: () => getJson<{ items: Array<any> }>('/api/radar/events'),
+  getAlertEvents: (opts: { tradeDate?: string; afterId?: number; limit?: number } = {}) => {
+    const params = new URLSearchParams();
+    if (opts.tradeDate) params.set('trade_date', opts.tradeDate);
+    if (opts.afterId) params.set('after_id', String(opts.afterId));
+    if (opts.limit) params.set('limit', String(opts.limit));
+    const query = params.toString();
+    return getJson<{ trade_date: string; items: Array<any> }>(`/api/radar/events${query ? `?${query}` : ''}`);
+  },
   generateAiPlaybook: (tradeDate: string) => sendJson<any>('/api/ai/playbook', 'POST', { trade_date: tradeDate }),
   nlQueryStocks: (question: string, tradeDate: string) =>
     sendJson<any>('/api/ai/nl-query', 'POST', { question, trade_date: tradeDate }),

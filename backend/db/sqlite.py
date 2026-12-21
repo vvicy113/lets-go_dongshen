@@ -696,6 +696,25 @@ def init_db() -> None:
     with db_session() as conn:
         conn.executescript(SCHEMA_SQL)
         _ensure_columns(conn)
+        # Older page refreshes could write the same event twice after the
+        # in-memory alert state was reset. Keep the first occurrence and make
+        # the natural event identity unique for future writes.
+        conn.execute(
+            """
+            DELETE FROM alert_events
+            WHERE id NOT IN (
+                SELECT MIN(id)
+                FROM alert_events
+                GROUP BY trade_date, trigger_time, ts_code, rule_type
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_alert_event_natural_key
+            ON alert_events(trade_date, trigger_time, ts_code, rule_type)
+            """
+        )
         conn.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_exec_hash_uniq ON trade_executions(exec_hash) WHERE exec_hash != ''"
         )

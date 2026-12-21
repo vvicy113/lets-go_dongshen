@@ -13,8 +13,56 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../api/client';
-import type { QueueItem } from '../types/market';
+import type { QueueItem, WatchlistGroup } from '../types/market';
 import { fmtPct, pctColorClass } from '../utils/format';
+
+const ALERT_TYPE_LABELS: Record<string, string> = {
+  hit_limit_up: '封板',
+  board_break: '炸板',
+  seal_order_drop: '封单骤降',
+  rapid_rally: '急拉',
+  nuclear_drop: '核按钮',
+  auction_surge: '竞价爆量',
+  auction_cancel: '竞价撤单',
+};
+
+const ALERT_TYPE_STYLES: Record<string, string> = {
+  hit_limit_up: 'border-red-500/40 bg-red-500/15 text-red-300',
+  board_break: 'border-amber-500/40 bg-amber-500/15 text-amber-300',
+  seal_order_drop: 'border-orange-500/40 bg-orange-500/15 text-orange-300',
+  rapid_rally: 'border-fuchsia-500/40 bg-fuchsia-500/15 text-fuchsia-300',
+  nuclear_drop: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
+  auction_surge: 'border-yellow-500/40 bg-yellow-500/15 text-yellow-300',
+  auction_cancel: 'border-sky-500/40 bg-sky-500/15 text-sky-300',
+};
+
+const GROUP_TYPE_LABELS: Record<string, string> = {
+  concept_cluster: '题材聚类',
+  smart_pool: '智能池',
+  manual: '自选组',
+  daily_zt: '当日涨停',
+  daily_zb: '当日炸板',
+  daily_dt: '当日跌停',
+};
+
+const GROUP_TYPE_ORDER: Record<string, number> = {
+  concept_cluster: 0,
+  smart_pool: 1,
+  manual: 2,
+  daily_zt: 3,
+  daily_zb: 4,
+  daily_dt: 5,
+};
+
+function alertKey(a: any): string {
+  return [a.trade_date || '', a.trigger_time || '', a.ts_code || '', a.rule_type || ''].join('|');
+}
+
+function shortSealTime(raw?: string): string {
+  if (!raw) return '';
+  const part = raw.includes(' ') ? raw.split(' ').slice(-1)[0] : raw;
+  return part.slice(0, 5);
+}
 
 interface IntradayRadarPageProps {
   tradeDate: string;
@@ -56,6 +104,7 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
   const [plansBundle, setPlansBundle] = useState<{ plan_date: string; plans: Array<any>; latest_diary_plan: any } | null>(null);
   const [auctionBurst, setAuctionBurst] = useState<any>(null);
   const [wsLive, setWsLive] = useState(false);
+  const [pollingLive, setPollingLive] = useState(false);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [desktopNotify, setDesktopNotify] = useState(false);
   const [includeMovers, setIncludeMovers] = useState(true);
@@ -65,13 +114,68 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
   const [lastUpdate, setLastUpdate] = useState<string>('');
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [filterMode, setFilterMode] = useState<'all' | 'zt' | 'broken' | 'dt' | 'movers'>('all');
-  const [sortBy, setSortBy] = useState<'pct_chg' | 'amount_wan' | 'bid1_amount_wan'>('pct_chg');
+  const [sortBy, setSortBy] = useState<'pct_chg' | 'amount_wan' | 'bid1_amount_wan' | 'board'>('pct_chg');
+  const [groups, setGroups] = useState<WatchlistGroup[]>([]);
+  const [selectedGroupId, setSelectedGroupId] = useState<number | null>(null);
+  const [liveLadder, setLiveLadder] = useState<Record<string, any>>({});
 
   const wsRef = useRef<WebSocket | null>(null);
+  const lastEventIdRef = useRef(0);
   const soundRef = useRef(soundEnabled);
   soundRef.current = soundEnabled;
   const notifyRef = useRef(desktopNotify);
   notifyRef.current = desktopNotify;
+
+  const selectedGroup = useMemo(
+    () => groups.find((g) => g.id === selectedGroupId) || null,
+    [groups, selectedGroupId],
+  );
+  const groupItemMap = useMemo(() => {
+    const m = new Map<string, any>();
+    for (const it of selectedGroup?.items || []) m.set(it.ts_code, it);
+    return m;
+  }, [selectedGroup]);
+  const activePool = useMemo(() => {
+    if (selectedGroup && selectedGroup.items.length > 0) {
+      return { title: selectedGroup.name, codes: selectedGroup.items.map((it) => it.ts_code) };
+    }
+    if (customPool?.codes?.length) return { title: customPool.title, codes: customPool.codes };
+    return null;
+  }, [selectedGroup, customPool]);
+  const activePoolKey = activePool ? activePool.codes.join(',') : '';
+  const sortedGroups = useMemo(
+    () =>
+      groups
+        .filter((g) => g.count > 0)
+        .slice()
+        .sort((a, b) => {
+          const ao = GROUP_TYPE_ORDER[a.group_type || 'manual'] ?? 99;
+          const bo = GROUP_TYPE_ORDER[b.group_type || 'manual'] ?? 99;
+          if (ao !== bo) return ao - bo;
+          return (a.sort_order || 0) - (b.sort_order || 0);
+        }),
+    [groups],
+  );
+  const boardInfoMap = useMemo(() => {
+    const m = new Map<string, { lianban_days: number; first_seal: string; open_times: number }>();
+    for (const l of Object.values(liveLadder) as any[]) {
+      m.set(l.ts_code, {
+        lianban_days: Number(l.lianban_days || 0),
+        first_seal: l.first_seal_hhmm || shortSealTime(l.first_seal_time),
+        open_times: Number(l.open_times || 0),
+      });
+    }
+    for (const [code, it] of groupItemMap) {
+      if (!m.has(code) && it.limit_up_meta) {
+        m.set(code, {
+          lianban_days: Number(it.limit_up_meta.lianban_days || 0),
+          first_seal: shortSealTime(it.limit_up_meta.first_seal_time),
+          open_times: Number(it.limit_up_meta.open_times || 0),
+        });
+      }
+    }
+    return m;
+  }, [liveLadder, groupItemMap]);
 
   const notifyNewAlerts = (newItems: Array<any>) => {
     if (!newItems || newItems.length === 0) return;
@@ -84,26 +188,40 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
     }
   };
 
-  const loadRulesAndEvents = () => {
-    api.getAlertRules().then((r) => setRules(r.items || [])).catch(() => {});
-    api.getAlertEvents().then((r) => setAlerts(r.items || [])).catch(() => {});
-    api.getRadarPlans().then(setPlansBundle).catch(() => {});
+  const mergeAlerts = (incoming: Array<any>, replace = false) => {
+    for (const item of incoming) {
+      if (Number(item.id) > lastEventIdRef.current) lastEventIdRef.current = Number(item.id);
+    }
+    setAlerts((previous) => {
+      const source = replace ? incoming : [...incoming, ...previous];
+      const seen = new Set<string>();
+      return source.filter((item) => {
+        const key = item.id ? `id:${item.id}` : `event:${alertKey(item)}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    });
+  };
+
+  const loadRulesAndEvents = async () => {
+    await Promise.all([
+      api.getAlertRules().then((r) => setRules(r.items || [])).catch(() => {}),
+      api.getAlertEvents({ limit: 20000 }).then((r) => mergeAlerts(r.items || [], true)).catch(() => {}),
+      api.getRadarPlans().then(setPlansBundle).catch(() => {}),
+    ]);
   };
 
   const fetchSnapshot = async () => {
     setLoadingSnap(true);
     try {
-      const codesOverride = customPool?.codes?.length ? customPool.codes : undefined;
+      const codesOverride = activePool?.codes?.length ? activePool.codes : undefined;
       const snap = await api.getRadarSnapshot(codesOverride, codesOverride ? false : includeMovers);
       setIndices(snap.indices || []);
       setQuotes(snap.quotes || []);
       setDynamicMoverCnt(snap.dynamic_mover_count || 0);
       setLastUpdate(snap.timestamp || '');
       setLatencyMs(snap.latency_ms ?? null);
-      if (snap.alerts?.length) {
-        setAlerts((prev) => [...snap.alerts, ...prev].slice(0, 80));
-        notifyNewAlerts(snap.alerts);
-      }
     } catch {
       // ignore transient errors
     } finally {
@@ -111,27 +229,40 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
     }
   };
 
-  const autoStartedRef = useRef(false);
+  const loadLiveLadder = async () => {
+    try {
+      const res = await api.getLiveZtLadder({
+        includeSt: true,
+        boardFilter: 'all',
+        excludeYizi: false,
+        sortBy: 'first_seal_time',
+      });
+      const m: Record<string, any> = {};
+      for (const arr of [res.items, res.broken_items, res.dt_items]) {
+        for (const it of arr || []) m[it.ts_code] = it;
+      }
+      setLiveLadder(m);
+    } catch {
+      // ladder is enrichment only; the radar stays usable without it
+    }
+  };
 
   useEffect(() => {
-    loadRulesAndEvents();
-    fetchSnapshot();
-    if (isLiveSession && !autoStartedRef.current && !wsRef.current) {
-      autoStartedRef.current = true;
-      setTimeout(() => {
-        if (!wsRef.current) toggleLiveStream();
-      }, 250);
-    }
+    let alive = true;
+    api.getWatchlistGroups(tradeDate)
+      .then((res) => {
+        if (!alive) return;
+        const nextGroups = res.groups || [];
+        setGroups(nextGroups);
+        setSelectedGroupId((prev) =>
+          prev !== null && nextGroups.some((g) => g.id === prev) ? prev : null,
+        );
+      })
+      .catch(() => {});
     return () => {
-      if (wsRef.current) {
-        try {
-          wsRef.current.send(JSON.stringify({ action: 'stop' }));
-        } catch {}
-        wsRef.current.close();
-        wsRef.current = null;
-      }
+      alive = false;
     };
-  }, [customPool, isLiveSession]);
+  }, [tradeDate]);
 
   const toggleDesktopNotify = async () => {
     if (!desktopNotify && 'Notification' in window && Notification.permission === 'default') {
@@ -140,19 +271,19 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
     setDesktopNotify((v) => !v);
   };
 
-  const toggleLiveStream = () => {
-    if (wsLive) {
-      if (wsRef.current) {
-        try {
-          wsRef.current.send(JSON.stringify({ action: 'stop' }));
-        } catch {}
-        wsRef.current.close();
-        wsRef.current = null;
-      }
-      setWsLive(false);
-      return;
+  const stopLiveStream = () => {
+    if (wsRef.current) {
+      try {
+        wsRef.current.send(JSON.stringify({ action: 'stop' }));
+      } catch {}
+      wsRef.current.close();
+      wsRef.current = null;
     }
+    setWsLive(false);
+  };
 
+  const startLiveStream = () => {
+    if (wsRef.current) return;
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(`${proto}//${window.location.host}/ws/feed`);
     wsRef.current = ws;
@@ -161,7 +292,7 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
       ws.send(
         JSON.stringify({
           action: 'start_live',
-          codes: customPool?.codes?.length ? customPool.codes : [],
+          codes: activePool?.codes?.length ? activePool.codes : [],
           interval: 3.0,
         }),
       );
@@ -175,7 +306,7 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
           setLastUpdate(msg.timestamp || '');
           if (msg.latency_ms !== undefined) setLatencyMs(msg.latency_ms);
         } else if (msg.type === 'alerts' && Array.isArray(msg.items)) {
-          setAlerts((prev) => [...msg.items, ...prev].slice(0, 100));
+          mergeAlerts(msg.items);
           notifyNewAlerts(msg.items);
         } else if (msg.type === 'status' && msg.mode === 'live') {
           setWsLive(true);
@@ -192,6 +323,41 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
       setWsLive(false);
     };
   };
+
+  const toggleLiveStream = () => {
+    if (wsRef.current || wsLive) {
+      stopLiveStream();
+    } else {
+      startLiveStream();
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    setPollingLive(true);
+    const pollTimer = window.setInterval(async () => {
+      try {
+        const res = await api.getAlertEvents({ afterId: lastEventIdRef.current, limit: 500 });
+        if (active && res.items?.length) {
+          mergeAlerts(res.items);
+          notifyNewAlerts(res.items);
+        }
+      } catch {
+        // WS or HTTP polling can recover on the next interval.
+      }
+    }, 3000);
+    loadRulesAndEvents().then(() => {
+      if (active) startLiveStream();
+    });
+    fetchSnapshot();
+    loadLiveLadder();
+    return () => {
+      active = false;
+      setPollingLive(false);
+      window.clearInterval(pollTimer);
+      stopLiveStream();
+    };
+  }, [activePoolKey, tradeDate, isLiveSession]);
 
   const handleAuctionBurst = async () => {
     setLoadingAuction(true);
@@ -215,15 +381,30 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
     return m;
   }, [quotes]);
 
-  const filteredQuotes = [...quotes]
-    .filter((q) => {
+  const filteredQuotes = useMemo(() => {
+    const list = quotes.filter((q) => {
       if (filterMode === 'zt') return q.is_limit_up;
       if (filterMode === 'broken') return q.is_broken;
       if (filterMode === 'dt') return q.is_limit_down;
       if (filterMode === 'movers') return Boolean(q.is_dynamic_mover);
       return true;
-    })
-    .sort((a, b) => (b[sortBy] ?? -999) - (a[sortBy] ?? -999));
+    });
+    list.sort((a, b) => {
+      if (sortBy === 'board') {
+        const am = boardInfoMap.get(a.ts_code);
+        const bm = boardInfoMap.get(b.ts_code);
+        const ab = Number(am?.lianban_days || 0);
+        const bb = Number(bm?.lianban_days || 0);
+        if (bb !== ab) return bb - ab;
+        const at = am?.first_seal || '';
+        const bt = bm?.first_seal || '';
+        if (at && bt && at !== bt) return at.localeCompare(bt);
+        return (b.pct_chg ?? -999) - (a.pct_chg ?? -999);
+      }
+      return ((b as any)[sortBy] ?? -999) - ((a as any)[sortBy] ?? -999);
+    });
+    return list;
+  }, [quotes, filterMode, sortBy, boardInfoMap]);
 
   const quoteQueue: QueueItem[] = filteredQuotes.map((q) => ({
     ts_code: q.ts_code,
@@ -232,8 +413,64 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
     pct_chg: q.pct_chg,
   }));
 
+  const alertRows = useMemo(() => {
+    const seen = new Set<string>();
+    const deduped: any[] = [];
+    for (const a of alerts) {
+      const k = alertKey(a);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      deduped.push(a);
+    }
+    const codeSet = selectedGroup ? new Set(selectedGroup.items.map((it) => it.ts_code)) : null;
+    const filtered = codeSet ? deduped.filter((a) => codeSet.has(a.ts_code)) : deduped;
+    return filtered.sort((a, b) => {
+      const at = `${a.trade_date || ''} ${a.trigger_time || ''}`;
+      const bt = `${b.trade_date || ''} ${b.trigger_time || ''}`;
+      if (at === bt) return (b.id || 0) - (a.id || 0);
+      return bt.localeCompare(at);
+    });
+  }, [alerts, selectedGroup]);
+
+  const alertQueue: QueueItem[] = alertRows.slice(0, 80).map((a) => ({
+    ts_code: a.ts_code,
+    name: a.name || a.ts_code,
+    badge: ALERT_TYPE_LABELS[a.rule_type] || a.rule_type,
+    subtext: `${a.trade_date || ''} ${a.trigger_time || ''}`.trim(),
+  }));
+
+  const stopLiveAndClose = () => {
+    if (wsRef.current) {
+      try {
+        wsRef.current.send(JSON.stringify({ action: 'stop' }));
+      } catch {}
+      wsRef.current.close();
+      wsRef.current = null;
+    }
+    setWsLive(false);
+  };
+
+  const handleSelectGroup = (raw: string) => {
+    if (!raw) {
+      stopLiveAndClose();
+      setSelectedGroupId(null);
+      setSortBy('pct_chg');
+      setFilterMode('all');
+      if (customPool && onClearCustomPool) onClearCustomPool();
+      return;
+    }
+    const gid = Number(raw);
+    if (!Number.isFinite(gid)) return;
+    stopLiveAndClose();
+    setSelectedGroupId(gid);
+    setSortBy('board');
+    setFilterMode('all');
+    if (customPool && onClearCustomPool) onClearCustomPool();
+  };
+
   const hasPinnedPlans =
     (plansBundle?.plans && plansBundle.plans.length > 0) || Boolean(plansBundle?.latest_diary_plan?.tomorrow_plan);
+  const listenerActive = wsLive || pollingLive;
 
   return (
     <div className="max-w-[2460px] mx-auto space-y-3">
@@ -262,7 +499,7 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div>
           <h1 className="text-lg font-bold text-slate-100 flex items-center gap-2">
-            <Radio className={`w-5 h-5 ${wsLive ? 'text-emerald-400 animate-pulse' : 'text-amber-400'}`} />
+            <Radio className={`w-5 h-5 ${listenerActive ? 'text-emerald-400 animate-pulse' : 'text-amber-400'}`} />
             盘中作战终端 & 09:25 竞价异动雷达
           </h1>
           <p className="text-xs text-slate-400 mt-0.5">
@@ -273,7 +510,7 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
         <div className="flex items-center gap-1.5 flex-wrap">
           {lastUpdate && (
             <span className="text-[11px] font-mono text-slate-400 px-2 py-1 rounded bg-terminal-surface border border-terminal-border">
-              {lastUpdate} {latencyMs !== null ? `· ${latencyMs}ms` : ''}
+              {lastUpdate} {latencyMs !== null ? `· ${latencyMs}ms` : ''} {pollingLive ? '· 增量监听' : ''}
             </span>
           )}
           <button
@@ -301,7 +538,10 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
             弹窗
           </button>
           <button
-            onClick={fetchSnapshot}
+            onClick={() => {
+              fetchSnapshot();
+              loadLiveLadder();
+            }}
             disabled={loadingSnap}
             className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 text-xs font-medium flex items-center gap-1 disabled:opacity-40 transition"
           >
@@ -317,7 +557,7 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
             }`}
           >
             {wsLive ? <Square className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
-            {wsLive ? '停止盯盘' : '开启 WS 盯盘 (3s)'}
+            {wsLive ? '停止 WS 盯盘' : listenerActive ? '增量监听中' : '开启增量监听'}
           </button>
           <button
             onClick={handleAuctionBurst}
@@ -329,6 +569,53 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Group Focus: watch one watchlist / concept / auto group in isolation */}
+      {sortedGroups.length > 0 && (
+        <div className="rounded-xl bg-terminal-surface border border-terminal-border px-3 py-2 flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-slate-400">盯盘分组</span>
+          <select
+            value={selectedGroupId === null ? '' : String(selectedGroupId)}
+            onChange={(e) => handleSelectGroup(e.target.value)}
+            className="bg-terminal-bg border border-terminal-border rounded-md px-2 py-1 text-slate-100 text-xs focus:outline-none focus:border-amber-500/60 max-w-full"
+          >
+            <option value="">默认核心池（全市场动态新星）</option>
+            {sortedGroups.map((g) => (
+              <option key={g.id} value={g.id}>
+                [{GROUP_TYPE_LABELS[g.group_type || 'manual'] || g.group_type || '分组'}] {g.name} ({g.count})
+              </option>
+            ))}
+          </select>
+          {selectedGroup ? (
+            <>
+              <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-500/30 font-medium">
+                仅看该组
+              </span>
+              {selectedGroup.meta?.concept_name && (
+                <span className="text-slate-300">题材：{selectedGroup.meta.concept_name}</span>
+              )}
+              {typeof selectedGroup.meta?.today_zt === 'number' && (
+                <span className="text-slate-400">当日涨停 {selectedGroup.meta.today_zt}</span>
+              )}
+              {typeof selectedGroup.meta?.max_board === 'number' && (
+                <span className="text-rose-300">最高 {selectedGroup.meta.max_board} 板</span>
+              )}
+              {selectedGroup.meta?.desc && <span className="text-slate-400">{selectedGroup.meta.desc}</span>}
+              <span className="font-mono text-[10px] text-slate-500">数据日 {selectedGroup.ref_date || tradeDate}</span>
+              <button
+                onClick={() => handleSelectGroup('')}
+                className="ml-auto px-2 py-0.5 rounded border border-terminal-border text-slate-300 hover:text-amber-200"
+              >
+                返回默认池
+              </button>
+            </>
+          ) : (
+            <span className="text-[11px] text-slate-500">
+              选一个题材/自选组，只看该组个股并按身位排序（最高板 → 首封时间）
+            </span>
+          )}
+        </div>
+      )}
 
       {/* Pinned Yesterday Combat Plan Cards (Closed-Loop Plan -> Execution!) */}
       {hasPinnedPlans && (
@@ -470,6 +757,69 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
         </div>
       )}
 
+      {/* Event Log (append-only): 异动时间 + 异动类型 + 异动个股 */}
+      <div className="rounded-xl bg-terminal-surface border border-terminal-border overflow-hidden">
+        <div className="px-3.5 py-2.5 border-b border-terminal-border flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <Zap className="w-4 h-4 text-amber-400" />
+            <span className="font-semibold text-slate-100">异动日志 ({alertRows.length})</span>
+            <span className="text-[11px] text-slate-500">异动时间 · 异动类型 · 异动个股 · 最新在顶部</span>
+            {selectedGroup && <span className="text-[11px] text-amber-300">仅看：{selectedGroup.name}</span>}
+          </div>
+          <span className="text-[10px] text-slate-500">同类型同秒去重 · 触发记录落库</span>
+        </div>
+        <div className="overflow-x-auto max-h-[300px] overflow-y-auto">
+          <table className="w-full text-xs">
+            <thead className="bg-terminal-bg text-slate-400 sticky top-0 z-10 border-b border-terminal-border">
+              <tr>
+                <th className="text-left px-3 py-1.5 font-medium">异动时间</th>
+                <th className="text-left px-2 py-1.5 font-medium">异动类型</th>
+                <th className="text-left px-2 py-1.5 font-medium">异动个股</th>
+                <th className="text-left px-3 py-1.5 font-medium">明细</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-terminal-border/40">
+              {alertRows.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="py-6 text-center text-slate-500">
+                    {selectedGroup
+                      ? '该分组今天还没有触发异动；切回默认池或开启 WS 盯盘。'
+                      : '暂无触发记录，开启 WS 盯盘后将按时间记录异动。'}
+                  </td>
+                </tr>
+              ) : (
+                alertRows.slice(0, 120).map((a, idx) => (
+                  <tr
+                    key={a.id || `${a.ts_code}-${a.trigger_time}-${a.rule_type}-${idx}`}
+                    onClick={() => onOpenStock(a.ts_code, alertQueue, '异动日志')}
+                    className="hover:bg-terminal-hover/60 cursor-pointer transition"
+                  >
+                    <td className="px-3 py-1.5 align-top font-mono text-[11px] text-amber-300 whitespace-nowrap">
+                      <div>{a.trigger_time || '--:--:--'}</div>
+                      <div className="text-[10px] text-slate-500">{a.trade_date || ''}</div>
+                    </td>
+                    <td className="px-2 py-1.5 align-top">
+                      <span
+                        className={`inline-block px-1.5 py-0.5 rounded border text-[10px] font-semibold whitespace-nowrap ${
+                          ALERT_TYPE_STYLES[a.rule_type] || 'border-slate-600 bg-slate-700/40 text-slate-300'
+                        }`}
+                      >
+                        {ALERT_TYPE_LABELS[a.rule_type] || a.rule_type}
+                      </span>
+                    </td>
+                    <td className="px-2 py-1.5 align-top whitespace-nowrap">
+                      <div className="font-semibold text-slate-100">{a.name || a.ts_code}</div>
+                      <div className="font-mono text-[10px] text-slate-500">{a.ts_code}</div>
+                    </td>
+                    <td className="px-3 py-1.5 align-top text-slate-300">{a.message}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       {/* Main Split: Left Live Quotes Table | Right Alerts & Rules */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-3 items-start">
         <div className="xl:col-span-8 rounded-xl bg-terminal-surface border border-terminal-border overflow-hidden">
@@ -513,6 +863,7 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
                 { id: 'pct_chg', l: '涨幅' },
                 { id: 'bid1_amount_wan', l: '买一封单' },
                 { id: 'amount_wan', l: '成交额' },
+                ...(selectedGroup ? [{ id: 'board', l: '身位' }] : []),
               ].map((s) => (
                 <button
                   key={s.id}
@@ -534,6 +885,7 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
               <thead className="bg-terminal-bg text-slate-400 sticky top-0 z-10 border-b border-terminal-border">
                 <tr>
                   <th className="text-left px-3 py-2 font-medium">标的</th>
+                  {selectedGroup && <th className="text-left px-2 py-2 font-medium">组内身位</th>}
                   <th className="text-right px-2 py-2 font-medium">现价</th>
                   <th className="text-right px-2 py-2 font-medium">涨跌幅</th>
                   <th className="text-right px-2 py-2 font-medium">状态</th>
@@ -545,12 +897,17 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
               <tbody className="divide-y divide-terminal-border/40">
                 {filteredQuotes.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="py-10 text-center text-slate-500">
+                    <td colSpan={selectedGroup ? 8 : 7} className="py-10 text-center text-slate-500">
                       暂无匹配实时行情，点击右上角「刷新快照」或「开启 WS 盯盘」
                     </td>
                   </tr>
                 ) : (
-                  filteredQuotes.map((q) => (
+                  filteredQuotes.map((q) => {
+                    const groupItem = groupItemMap.get(q.ts_code);
+                    const bi = boardInfoMap.get(q.ts_code);
+                    const boardLabel = bi && bi.lianban_days > 0 ? (bi.lianban_days > 1 ? `${bi.lianban_days}板` : '首板') : '—';
+                    const sealAt = bi?.first_seal || '';
+                    return (
                     <tr
                       key={q.ts_code}
                       onClick={() => onOpenStock(q.ts_code, quoteQueue, '盘中盯盘股池')}
@@ -566,7 +923,35 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
                           )}
                         </div>
                         <div className="text-[10px] font-mono text-slate-500">{q.ts_code}</div>
+                        {groupItem?.remark && (
+                          <div
+                            className="text-[10px] text-amber-300/70 truncate max-w-[260px]"
+                            title={groupItem.remark}
+                          >
+                            {groupItem.remark}
+                          </div>
+                        )}
                       </td>
+                      {selectedGroup && (
+                        <td className="px-2 py-2 align-top whitespace-nowrap">
+                          <div
+                            className={`font-mono text-[11px] font-semibold ${
+                              bi && bi.lianban_days > 0
+                                ? bi.lianban_days >= 2
+                                  ? 'text-rose-300'
+                                  : 'text-amber-200'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            {boardLabel}
+                          </div>
+                          {bi && (
+                            <div className="text-[10px] font-mono text-slate-500">
+                              首封{sealAt || '--'} · 开{bi.open_times}次
+                            </div>
+                          )}
+                        </td>
+                      )}
                       <td className="text-right px-2 py-2 font-mono font-semibold text-slate-100">
                         {q.price?.toFixed(2)}
                       </td>
@@ -611,7 +996,8 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
                         {q.circ_mv ? ` / ${q.circ_mv.toFixed(0)}亿` : ''}
                       </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -650,42 +1036,14 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
             </div>
           </div>
 
-          <div className="rounded-xl bg-terminal-surface border border-terminal-border p-3.5 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-100">实时异动告警日志 ({alerts.length})</span>
-              <button
-                onClick={loadRulesAndEvents}
-                className="text-[11px] text-slate-400 hover:text-slate-200"
-              >
-                刷新
-              </button>
-            </div>
-            <div className="space-y-1.5 max-h-72 overflow-y-auto pr-0.5">
-              {alerts.length === 0 ? (
-                <div className="py-8 text-center text-xs text-slate-500">
-                  暂无触发记录，开启 WS 盯盘后将自动实时播报封单骤降/炸板/冲板/急拉/核按钮
-                </div>
-              ) : (
-                alerts.map((a, idx) => (
-                  <button
-                    key={a.id || `${a.ts_code}-${idx}`}
-                    onClick={() => onOpenStock(a.ts_code, quoteQueue, '异动告警标的')}
-                    className="w-full text-left rounded-lg bg-terminal-bg border border-terminal-border hover:border-amber-500/40 px-2.5 py-2 transition"
-                  >
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-slate-100">
-                        {a.name || a.ts_code}{' '}
-                        <span className="font-mono text-[10px] text-slate-500">{a.ts_code}</span>
-                      </span>
-                      <span className="text-[10px] font-mono text-amber-300">
-                        {a.trigger_time || a.triggered_at || ''}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-slate-300 mt-0.5">{a.message}</div>
-                  </button>
-                ))
-              )}
-            </div>
+          <div className="rounded-xl bg-terminal-bg/60 border border-terminal-border px-3.5 py-2.5 text-[11px] text-slate-500 flex items-center justify-between gap-2">
+            <span>异动日志已移到页面上方，会跟随当前分组自动过滤。</span>
+            <button
+              onClick={loadRulesAndEvents}
+              className="text-[11px] text-slate-400 hover:text-slate-200 shrink-0"
+            >
+              刷新日志
+            </button>
           </div>
         </div>
       </div>

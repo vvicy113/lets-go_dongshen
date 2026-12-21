@@ -67,7 +67,8 @@ def api_get_watchlist_groups(
             zt_map = {
                 r["ts_code"]: dict(r)
                 for r in conn.execute(
-                    f"SELECT ts_code, lianban_days, kpl_status, reason FROM limit_up_records WHERE trade_date=? AND ts_code IN ({ph})",
+                    f"SELECT ts_code, lianban_days, kpl_status, reason, first_seal_time, seal_amount, open_times "
+                    f"FROM limit_up_records WHERE trade_date=? AND ts_code IN ({ph})",
                     [ref_date, *codes],
                 )
             }
@@ -131,6 +132,17 @@ def api_get_watchlist_groups(
                     if zt
                     else ("炸板" if zb else "")
                 )
+            )
+            # Group-level ladder metadata: lets the intraday radar show 身位/首封 within a theme group.
+            it["limit_up_meta"] = (
+                {
+                    "lianban_days": int(zt.get("lianban_days") or 1),
+                    "first_seal_time": zt.get("first_seal_time") or "",
+                    "seal_amount": zt.get("seal_amount"),
+                    "open_times": int(zt.get("open_times") or 0),
+                }
+                if zt
+                else None
             )
             it["risk_ann_count"] = ann_risk_map.get(it["ts_code"], 0)
             if it["group_id"] in by_group:

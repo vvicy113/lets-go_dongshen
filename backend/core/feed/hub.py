@@ -74,10 +74,32 @@ class UnifiedFeedHub:
             ).fetchall()
             limit_map = {r["ts_code"]: {"up_limit": r["up_limit"], "down_limit": r["down_limit"]} for r in lim_rows}
 
+        first_snapshot = True
         while self.mode == "live":
             snap = await asyncio.to_thread(fetch_tencent_batch, codes, limit_map)
-            with db_session() as conn:
-                alerts = self.alert_engine.evaluate(conn, snap["quotes"], today, persist=True)
+            now = datetime.datetime.now()
+            current_time = now.time()
+            in_trading_session = (
+                now.weekday() < 5
+                and (
+                    datetime.time(9, 15) <= current_time <= datetime.time(11, 35)
+                    or datetime.time(12, 55) <= current_time <= datetime.time(15, 5)
+                )
+            )
+            if first_snapshot or in_trading_session:
+                with db_session() as conn:
+                    alerts = self.alert_engine.evaluate(
+                        conn,
+                        snap["quotes"],
+                        today,
+                        persist=in_trading_session and not first_snapshot,
+                        warmup=first_snapshot,
+                    )
+            else:
+                # Tencent may keep returning the last quote after the session.
+                # Do not turn that stale snapshot into a new intraday event.
+                alerts = []
+            first_snapshot = False
             await self.broadcast({"type": "quotes", **snap})
             if alerts:
                 await self.broadcast({"type": "alerts", "items": alerts})
