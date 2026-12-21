@@ -53,8 +53,7 @@ export const KlineChartCanvas: React.FC<KlineChartCanvasProps> = ({
   selectedIntradayDate,
   onSelectBarDate,
 }) => {
-  const mainContainerRef = useRef<HTMLDivElement>(null);
-  const subContainerRef = useRef<HTMLDivElement>(null);
+  const chartContainerRef = useRef<HTMLDivElement>(null);
   const candleSeriesRef = useRef<any>(null);
   const priceLinesRef = useRef<IPriceLine[]>([]);
   const [hoveredBar, setHoveredBar] = useState<KlineBar | null>(null);
@@ -100,18 +99,18 @@ export const KlineChartCanvas: React.FC<KlineChartCanvasProps> = ({
   }, [bars]);
 
   useEffect(() => {
-    const mainEl = mainContainerRef.current;
-    const subEl = subContainerRef.current;
-    if (!mainEl || !subEl) return;
+    const el = chartContainerRef.current;
+    if (!el) return;
 
-    const mainHeight = Math.max(220, Math.floor(height * 0.72));
-    const subHeight = Math.max(96, height - mainHeight);
-
-    const commonOpts = {
+    // Single unified chart instance guarantees 100% pixel-exact horizontal alignment
+    // between upper candlesticks/MA/BOLL and lower VOL/MACD bars across every zoom/pan/resize!
+    const chart: IChartApi = createChart(el, {
+      width: el.clientWidth,
+      height,
       layout: {
         background: { type: ColorType.Solid, color: '#0B0F17' },
         textColor: '#94A3B8',
-        fontSize: 11,
+        fontSize: 12,
       },
       grid: {
         vertLines: { color: '#161E2E' },
@@ -124,28 +123,20 @@ export const KlineChartCanvas: React.FC<KlineChartCanvasProps> = ({
       },
       rightPriceScale: {
         borderColor: '#232C3F',
+        minimumWidth: 62,
+        scaleMargins: {
+          top: 0.06,
+          bottom: 0.30,
+        },
       },
       timeScale: {
         borderColor: '#232C3F',
         rightOffset: 6,
         barSpacing: 7,
       },
-    };
-
-    const mainChart: IChartApi = createChart(mainEl, {
-      ...commonOpts,
-      width: mainEl.clientWidth,
-      height: mainHeight,
-      timeScale: { ...commonOpts.timeScale, visible: false },
     });
 
-    const subChart: IChartApi = createChart(subEl, {
-      ...commonOpts,
-      width: subEl.clientWidth,
-      height: subHeight,
-    });
-
-    const candleSeries = mainChart.addCandlestickSeries({
+    const candleSeries = chart.addCandlestickSeries({
       upColor: '#EF4444',
       downColor: '#10B981',
       borderUpColor: '#EF4444',
@@ -230,7 +221,7 @@ export const KlineChartCanvas: React.FC<KlineChartCanvasProps> = ({
         { key: 'ma60', color: '#06B6D4' },
       ];
       for (const def of maDefs) {
-        const ls = mainChart.addLineSeries({
+        const ls = chart.addLineSeries({
           color: def.color,
           lineWidth: 1,
           priceLineVisible: false,
@@ -252,7 +243,7 @@ export const KlineChartCanvas: React.FC<KlineChartCanvasProps> = ({
         { key: 'boll_lower', color: '#38BDF8', style: LineStyle.Dashed },
       ];
       for (const def of bollDefs) {
-        const ls = mainChart.addLineSeries({
+        const ls = chart.addLineSeries({
           color: def.color,
           lineWidth: 1,
           lineStyle: def.style,
@@ -268,67 +259,76 @@ export const KlineChartCanvas: React.FC<KlineChartCanvasProps> = ({
       }
     }
 
+    // Sub-pane series on dedicated 'sub' price scale inside the SAME chart canvas (76%..98% height)
     if (subMode === 'vol') {
-      const volSeries = subChart.addHistogramSeries({
+      const volSeries = chart.addHistogramSeries({
+        priceScaleId: 'sub',
         priceFormat: { type: 'volume' },
         priceLineVisible: false,
+        lastValueVisible: false,
       });
       volSeries.setData(
         bars.map((b) => ({
           time: b.trade_date as Time,
           value: b.vol,
-          color: b.close >= b.open ? 'rgba(239, 68, 68, 0.72)' : 'rgba(16, 185, 129, 0.72)',
+          color: b.close >= b.open ? 'rgba(239, 68, 68, 0.78)' : 'rgba(16, 185, 129, 0.78)',
         })),
       );
     } else {
-      const histSeries = subChart.addHistogramSeries({ priceLineVisible: false });
+      const histSeries = chart.addHistogramSeries({
+        priceScaleId: 'sub',
+        priceLineVisible: false,
+        lastValueVisible: false,
+      });
       histSeries.setData(
         bars.map((b) => ({
           time: b.trade_date as Time,
           value: b.macd_hist,
-          color: b.macd_hist >= 0 ? 'rgba(239, 68, 68, 0.78)' : 'rgba(16, 185, 129, 0.78)',
+          color: b.macd_hist >= 0 ? 'rgba(239, 68, 68, 0.8)' : 'rgba(16, 185, 129, 0.8)',
         })),
       );
-      const difSeries = subChart.addLineSeries({
+      histSeries.createPriceLine({
+        price: 0,
+        color: 'rgba(148, 163, 184, 0.25)',
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: false,
+      });
+      const difSeries = chart.addLineSeries({
+        priceScaleId: 'sub',
         color: '#F59E0B',
         lineWidth: 1,
         priceLineVisible: false,
         lastValueVisible: false,
+        crosshairMarkerVisible: false,
       });
       difSeries.setData(bars.map((b) => ({ time: b.trade_date as Time, value: b.macd_dif })));
-      const deaSeries = subChart.addLineSeries({
+      const deaSeries = chart.addLineSeries({
+        priceScaleId: 'sub',
         color: '#06B6D4',
         lineWidth: 1,
         priceLineVisible: false,
         lastValueVisible: false,
+        crosshairMarkerVisible: false,
       });
       deaSeries.setData(bars.map((b) => ({ time: b.trade_date as Time, value: b.macd_dea })));
     }
 
+    chart.priceScale('sub').applyOptions({
+      scaleMargins: {
+        top: 0.76,
+        bottom: 0.02,
+      },
+      borderVisible: false,
+    });
+
     if (bars.length > 90) {
-      const range = { from: bars.length - 95, to: bars.length + 3 };
-      mainChart.timeScale().setVisibleLogicalRange(range);
-      subChart.timeScale().setVisibleLogicalRange(range);
+      chart.timeScale().setVisibleLogicalRange({ from: bars.length - 95, to: bars.length + 3 });
     } else {
-      mainChart.timeScale().fitContent();
-      subChart.timeScale().fitContent();
+      chart.timeScale().fitContent();
     }
 
-    let syncing = false;
-    mainChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
-      if (syncing || !range) return;
-      syncing = true;
-      subChart.timeScale().setVisibleLogicalRange(range);
-      syncing = false;
-    });
-    subChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
-      if (syncing || !range) return;
-      syncing = true;
-      mainChart.timeScale().setVisibleLogicalRange(range);
-      syncing = false;
-    });
-
-    mainChart.subscribeCrosshairMove((param) => {
+    chart.subscribeCrosshairMove((param) => {
       if (!param.time) {
         if (bars.length > 0) setHoveredBar(bars[bars.length - 1]);
         return;
@@ -338,7 +338,7 @@ export const KlineChartCanvas: React.FC<KlineChartCanvasProps> = ({
     });
 
     // Click handler: Horizontal pressure line / Range ruler / Jump intraday chart to clicked bar date!
-    mainChart.subscribeClick((param) => {
+    chart.subscribeClick((param) => {
       if (!param.time) return;
       const clickedDate = String(param.time);
       const b = barByDate.get(clickedDate);
@@ -364,19 +364,17 @@ export const KlineChartCanvas: React.FC<KlineChartCanvasProps> = ({
     });
 
     const ro = new ResizeObserver(() => {
-      if (mainEl && subEl) {
-        mainChart.applyOptions({ width: mainEl.clientWidth });
-        subChart.applyOptions({ width: subEl.clientWidth });
+      if (el) {
+        chart.applyOptions({ width: el.clientWidth });
       }
     });
-    ro.observe(mainEl);
+    ro.observe(el);
 
     return () => {
       ro.disconnect();
       candleSeriesRef.current = null;
       priceLinesRef.current = [];
-      mainChart.remove();
-      subChart.remove();
+      chart.remove();
     };
   }, [
     bars,
@@ -573,12 +571,43 @@ export const KlineChartCanvas: React.FC<KlineChartCanvasProps> = ({
         </div>
       )}
 
-      <div ref={mainContainerRef} className="w-full" />
-      <div className="border-t border-terminal-border/60 relative">
-        <span className="absolute left-2 top-1 z-10 text-[10px] font-mono text-slate-500 pointer-events-none">
-          {subMode === 'vol' ? 'VOL (手)' : 'MACD (12, 26, 9)'}
-        </span>
-        <div ref={subContainerRef} className="w-full" />
+      <div className="relative w-full">
+        <div ref={chartContainerRef} className="w-full" />
+        {/* Clean visual separator + live sub-pane readout right between K-line and VOL/MACD */}
+        <div
+          className="absolute left-0 right-[62px] z-10 border-t border-terminal-border/80 pointer-events-none flex items-center gap-3 px-2.5 pt-1 text-[11px] font-mono tabular-nums"
+          style={{ top: Math.round((height - 28) * 0.72) }}
+        >
+          {subMode === 'vol' ? (
+            <>
+              <span className="text-slate-400">VOL</span>
+              {hoveredBar && (
+                <span className={hoveredBar.close >= hoveredBar.open ? 'text-red-400' : 'text-emerald-400'}>
+                  {hoveredBar.vol >= 10000
+                    ? `${(hoveredBar.vol / 10000).toFixed(2)}万手`
+                    : `${hoveredBar.vol.toFixed(0)}手`}
+                </span>
+              )}
+              {hoveredBar && (
+                <span className="text-slate-400">额 {fmtAmountFromYuan(hoveredBar.amount)}</span>
+              )}
+            </>
+          ) : (
+            <>
+              <span className="text-slate-400">MACD(12,26,9)</span>
+              {hoveredBar && (
+                <>
+                  <span className="text-amber-400">DIF {hoveredBar.macd_dif.toFixed(3)}</span>
+                  <span className="text-cyan-400">DEA {hoveredBar.macd_dea.toFixed(3)}</span>
+                  <span className={hoveredBar.macd_hist >= 0 ? 'text-red-400' : 'text-emerald-400'}>
+                    HIST {hoveredBar.macd_hist >= 0 ? '+' : ''}
+                    {hoveredBar.macd_hist.toFixed(3)}
+                  </span>
+                </>
+              )}
+            </>
+          )}
+        </div>
       </div>
     </div>
   );
