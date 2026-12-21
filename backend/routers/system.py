@@ -1,0 +1,334 @@
+"""System health, data coverage, multi-tier sync pipelines, settings, and V3 execution/risk config APIs."""
+import json
+from pathlib import Path
+from typing import Optional
+
+from fastapi import APIRouter, BackgroundTasks
+from pydantic import BaseModel
+
+from backend.core.market_repo import get_data_coverage
+from backend.core.scheduler import auto_scheduler
+from backend.core.sentiment import recompute_market_sentiment
+from backend.db.sqlite import db_session, get_connection
+from backend.ingestion.akshare_sync import run_akshare_enrichment
+from backend.ingestion.daily_pipeline import (
+    run_official_calibration,
+    run_post_market_deep_pipeline,
+    run_post_market_main_pipeline,
+    run_weekly_meta_sync,
+)
+from backend.ingestion.kpl_sync import backfill_kpl_recent
+from backend.ingestion.local_datas import run_full_local_import
+from backend.ingestion.minute_extractor import archive_daily_minutes_free
+from backend.ingestion.tushare_sync import DEFAULT_TUSHARE_URL, TushareClient, run_tushare_backfill
+from backend.ingestion.weekly_zt_share import sync_weekly_zt_share
+
+router = APIRouter(prefix="/api/system", tags=["system"])
+
+
+def _run_job_wrapper(job_id: int, fn, *args, **kwargs):
+    conn = get_connection()
+
+    def _cb(pct: int, msg: str):
+        conn.execute(
+            "UPDATE sync_jobs SET status='running', progress=?, message=? WHERE id=?",
+            (pct, msg, job_id),
+        )
+        conn.commit()
+
+    try:
+        _cb(2, "任务执行中...")
+        res = fn(*args, progress_cb=_cb, **kwargs)
+        conn.execute(
+            "UPDATE sync_jobs SET status='completed', progress=100, details_json=?, finished_at=CURRENT_TIMESTAMP WHERE id=?",
+            (json.dumps(res, ensure_ascii=False), job_id),
+        )
+        conn.commit()
+    except Exception as exc:
+        conn.execute(
+            "UPDATE sync_jobs SET status='failed', message=?, finished_at=CURRENT_TIMESTAMP WHERE id=?",
+            (f"任务失败: {exc}", job_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _create_job(job_type: str, init_msg: str) -> int:
+    with db_session() as conn:
+        cur = conn.execute(
+            "INSERT INTO sync_jobs (job_type, status, progress, message) VALUES (?, 'queued', 0, ?)",
+            (job_type, init_msg),
+        )
+        return cur.lastrowid
+
+
+@router.get("/health")
+def api_health():
+    return {"status": "ok", "app": "AlphaReview", "stage": "V2.5-FULL"}
+
+
+@router.get("/coverage")
+def api_coverage():
+    with db_session() as conn:
+        return get_data_coverage(conn)
+
+
+class ImportTriggerRequest(BaseModel):
+    datas_dir: Optional[str] = None
+
+
+@router.post("/import/local")
+def api_trigger_local_import(req: ImportTriggerRequest, background_tasks: BackgroundTasks):
+    with db_session() as conn:
+        cur = conn.execute(
+            "INSERT INTO sync_jobs (job_type, status, progress, message) VALUES ('local_import', 'queued', 0, '本地导入任务已加入队列')"
+        )
+        job_id = cur.lastrowid
+        if req.datas_dir:
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES ('datas_dir', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (req.datas_dir,),
+            )
+            target_dir = Path(req.datas_dir)
+        else:
+            row = conn.execute("SELECT value FROM app_settings WHERE key='datas_dir'").fetchone()
+            target_dir = Path(row["value"]) if (row and row["value"]) else None
+
+    background_tasks.add_task(run_full_local_import, target_dir, job_id, False)
+    return {"job_id": job_id, "status": "queued"}
+
+
+@router.get("/jobs/{job_id}")
+def api_job_status(job_id: int):
+    with db_session() as conn:
+        row = conn.execute("SELECT * FROM sync_jobs WHERE id = ?", (job_id,)).fetchone()
+        return dict(row) if row else {"error": "not_found"}
+
+
+class SettingsUpdateRequest(BaseModel):
+    tushare_token: Optional[str] = None
+    tushare_http_url: Optional[str] = None
+    datas_dir: Optional[str] = None
+    ai_provider_base_url: Optional[str] = None
+    ai_api_key: Optional[str] = None
+    ai_model: Optional[str] = None
+    emergency_halt: Optional[bool] = None
+    risk_max_single_pct: Optional[float] = None
+    risk_max_total_pct: Optional[float] = None
+    risk_max_daily_loss_pct: Optional[float] = None
+    risk_allow_st: Optional[bool] = None
+    auto_schedule_enabled: Optional[bool] = None
+    weekly_zt_share_url: Optional[str] = None
+
+
+@router.post("/settings")
+def api_update_settings(req: SettingsUpdateRequest):
+    updates = []
+    str_fields = [
+        ("tushare_token", req.tushare_token),
+        ("tushare_http_url", req.tushare_http_url),
+        ("datas_dir", req.datas_dir),
+        ("ai_provider_base_url", req.ai_provider_base_url),
+        ("ai_api_key", req.ai_api_key),
+        ("ai_model", req.ai_model),
+        ("weekly_zt_share_url", req.weekly_zt_share_url),
+    ]
+    for k, v in str_fields:
+        if v is not None:
+            updates.append((k, v.strip()))
+    if req.emergency_halt is not None:
+        updates.append(("emergency_halt", "1" if req.emergency_halt else "0"))
+    if req.risk_max_single_pct is not None:
+        updates.append(("risk_max_single_pct", str(req.risk_max_single_pct)))
+    if req.risk_max_total_pct is not None:
+        updates.append(("risk_max_total_pct", str(req.risk_max_total_pct)))
+    if req.risk_max_daily_loss_pct is not None:
+        updates.append(("risk_max_daily_loss_pct", str(req.risk_max_daily_loss_pct)))
+    if req.risk_allow_st is not None:
+        updates.append(("risk_allow_st", "1" if req.risk_allow_st else "0"))
+    if req.auto_schedule_enabled is not None:
+        updates.append(("auto_schedule_enabled", "1" if req.auto_schedule_enabled else "0"))
+
+    if updates:
+        with db_session() as conn:
+            conn.executemany(
+                """
+                INSERT INTO app_settings (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP
+                """,
+                updates,
+            )
+    return {"ok": True}
+
+
+class TushareTestRequest(BaseModel):
+    tushare_token: Optional[str] = None
+    tushare_http_url: Optional[str] = None
+
+
+@router.post("/tushare/test")
+def api_test_tushare(req: TushareTestRequest):
+    with db_session() as conn:
+        rows = dict(conn.execute("SELECT key, value FROM app_settings").fetchall())
+    token = (req.tushare_token if req.tushare_token else rows.get("tushare_token", "")).strip()
+    http_url = (req.tushare_http_url if req.tushare_http_url else rows.get("tushare_http_url", DEFAULT_TUSHARE_URL)).strip()
+    client = TushareClient(token=token, http_url=http_url)
+    return client.test_connection()
+
+
+def _bg_akshare_sync(job_id: int):
+    conn = get_connection()
+    try:
+        conn.execute("UPDATE sync_jobs SET status='running', progress=10, message='正在拉取 AkShare 名称/指数/官方炸板与跌停池...' WHERE id=?", (job_id,))
+        conn.commit()
+        res = run_akshare_enrichment(verbose=False)
+        conn.execute("UPDATE sync_jobs SET progress=90, message='正在重算市场情绪与官方炸板率...' WHERE id=?", (job_id,))
+        conn.commit()
+        res["sentiment_days"] = recompute_market_sentiment(conn)
+        conn.execute(
+            "UPDATE sync_jobs SET status='completed', progress=100, message=?, details_json=?, finished_at=CURRENT_TIMESTAMP WHERE id=?",
+            (f"AkShare 补齐完成：炸板 {res.get('broken_rows', 0)} 条，指数 {res.get('index_daily_rows', 0)} 行", json.dumps(res, ensure_ascii=False), job_id),
+        )
+        conn.commit()
+    except Exception as exc:
+        conn.execute("UPDATE sync_jobs SET status='failed', message=?, finished_at=CURRENT_TIMESTAMP WHERE id=?", (f"AkShare 同步失败: {exc}", job_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+@router.post("/sync/akshare")
+def api_trigger_akshare_sync(background_tasks: BackgroundTasks):
+    job_id = _create_job("akshare_enrich", "AkShare 免费补齐任务已启动")
+    background_tasks.add_task(_bg_akshare_sync, job_id)
+    return {"job_id": job_id, "status": "queued"}
+
+
+def _bg_tushare_sync(job_id: int, start_ymd: str, end_ymd: str):
+    conn = get_connection()
+    try:
+        rows = dict(conn.execute("SELECT key, value FROM app_settings").fetchall())
+        token = rows.get("tushare_token", "").strip()
+        http_url = rows.get("tushare_http_url", DEFAULT_TUSHARE_URL).strip()
+        if not token:
+            raise ValueError("未配置 Tushare Token")
+        conn.execute("UPDATE sync_jobs SET status='running', progress=5, message='开始 Tushare 官方指数与历史炸板/跌停池同步...' WHERE id=?", (job_id,))
+        conn.commit()
+        res = run_tushare_backfill(token=token, http_url=http_url, start_ymd=start_ymd, end_ymd=end_ymd)
+        conn.execute("UPDATE sync_jobs SET progress=92, message='正在重算全量情绪与官方炸板率...' WHERE id=?", (job_id,))
+        conn.commit()
+        res["sentiment_days"] = recompute_market_sentiment(conn)
+        conn.execute(
+            "UPDATE sync_jobs SET status='completed', progress=100, message=?, details_json=?, finished_at=CURRENT_TIMESTAMP WHERE id=?",
+            (f"Tushare 同步完成：指数 {res['index_daily_rows']} 行，炸板 {res['broken_rows']} 条，跌停 {res['limit_down_rows']} 条", json.dumps(res, ensure_ascii=False), job_id),
+        )
+        conn.commit()
+    except Exception as exc:
+        conn.execute("UPDATE sync_jobs SET status='failed', message=?, finished_at=CURRENT_TIMESTAMP WHERE id=?", (f"Tushare 同步失败: {exc}", job_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+class TushareSyncRequest(BaseModel):
+    start_date: str = "20220101"
+    end_date: str = "20261211"
+
+
+@router.post("/sync/tushare")
+def api_trigger_tushare_sync(req: TushareSyncRequest, background_tasks: BackgroundTasks):
+    job_id = _create_job("tushare_backfill", "Tushare 同步任务已加入队列")
+    background_tasks.add_task(_bg_tushare_sync, job_id, req.start_date.replace("-", ""), req.end_date.replace("-", ""))
+    return {"job_id": job_id, "status": "queued"}
+
+
+class KplSyncRequest(BaseModel):
+    days: int = 20
+
+
+@router.post("/sync/kpl")
+def api_trigger_kpl_sync(req: KplSyncRequest, background_tasks: BackgroundTasks):
+    job_id = _create_job("kpl_backfill", f"开盘啦近 {req.days} 日 5榜与逻辑小作文同步已启动")
+    background_tasks.add_task(_run_job_wrapper, job_id, backfill_kpl_recent, days=req.days, verbose=False)
+    return {"job_id": job_id, "status": "queued"}
+
+
+class PipelineDayRequest(BaseModel):
+    trade_date: Optional[str] = None
+
+
+@router.post("/pipeline/main-1535")
+def api_trigger_main_pipeline(req: PipelineDayRequest, background_tasks: BackgroundTasks):
+    job_id = _create_job("pipeline_1535", "15:35 盘后主归档流水线已启动")
+    background_tasks.add_task(_run_job_wrapper, job_id, run_post_market_main_pipeline, target_date=req.trade_date)
+    return {"job_id": job_id, "status": "queued"}
+
+
+@router.post("/pipeline/deep-1800")
+def api_trigger_deep_pipeline(req: PipelineDayRequest, background_tasks: BackgroundTasks):
+    job_id = _create_job("pipeline_1800", "18:00 盘后深度归档（逻辑/资金/游资/公告）已启动")
+    background_tasks.add_task(_run_job_wrapper, job_id, run_post_market_deep_pipeline, target_date=req.trade_date)
+    return {"job_id": job_id, "status": "queued"}
+
+
+@router.post("/pipeline/weekly-meta")
+def api_trigger_weekly_meta(background_tasks: BackgroundTasks):
+    job_id = _create_job("weekly_meta", "每周元数据（简称/121游资/可转债）同步已启动")
+    background_tasks.add_task(_run_job_wrapper, job_id, run_weekly_meta_sync)
+    return {"job_id": job_id, "status": "queued"}
+
+
+class CalibrationRequest(BaseModel):
+    start_date: str = "2026-10-21"
+    end_date: str = "2026-12-11"
+
+
+@router.post("/pipeline/calibrate")
+def api_trigger_calibration(req: CalibrationRequest, background_tasks: BackgroundTasks):
+    job_id = _create_job("official_calibration", f"官方日K与复权因子校准 ({req.start_date}~{req.end_date}) 已启动")
+    background_tasks.add_task(_run_job_wrapper, job_id, run_official_calibration, start_date=req.start_date, end_date=req.end_date)
+    return {"job_id": job_id, "status": "queued"}
+
+
+@router.get("/scheduler/status")
+def api_scheduler_status():
+    return auto_scheduler.get_status()
+
+
+def _bg_archive_minutes(trade_date: Optional[str] = None, progress_cb=None):
+    conn = get_connection()
+    try:
+        d = trade_date
+        if not d:
+            r = conn.execute("SELECT MAX(trade_date) FROM market_daily_stats").fetchone()
+            d = r[0] if (r and r[0]) else ""
+        return archive_daily_minutes_free(conn, d, max_stocks=100, progress_cb=progress_cb)
+    finally:
+        conn.close()
+
+
+@router.post("/pipeline/archive-minutes")
+def api_trigger_archive_minutes(req: PipelineDayRequest, background_tasks: BackgroundTasks):
+    job_id = _create_job("archive_minutes", "免费 1min 核心股池分时落盘任务已启动")
+    background_tasks.add_task(_run_job_wrapper, job_id, _bg_archive_minutes, trade_date=req.trade_date)
+    return {"job_id": job_id, "status": "queued"}
+
+
+class WeeklyZtShareRequest(BaseModel):
+    share_url: Optional[str] = None
+    force: bool = False
+
+
+@router.post("/pipeline/weekly-zt-share")
+def api_trigger_weekly_zt_share(req: WeeklyZtShareRequest, background_tasks: BackgroundTasks):
+    job_id = _create_job("weekly_zt_share", "周度涨停库 (xEvUltk-) 拉取校准任务已启动")
+    background_tasks.add_task(
+        _run_job_wrapper,
+        job_id,
+        sync_weekly_zt_share,
+        share_url=req.share_url,
+        force=req.force,
+        recompute_sentiment=True,
+    )
+    return {"job_id": job_id, "status": "queued"}
