@@ -108,6 +108,7 @@ export const WatchlistScreenerPage: React.FC<WatchlistScreenerPageProps> = ({
   };
 
   const partitioned = useMemo(() => {
+    const special = groups.filter((g) => g.group_type === 'special_live' || g.group_type === 'special_ssp');
     const manual = groups.filter((g) => !g.group_type || g.group_type === 'manual');
     const concept = groups.filter((g) => g.group_type === 'concept_cluster');
     const smart = groups.filter((g) => g.group_type === 'smart_pool');
@@ -116,7 +117,7 @@ export const WatchlistScreenerPage: React.FC<WatchlistScreenerPageProps> = ({
     );
     const dailyFiltered =
       dailyTypeFilter === 'all' ? dailyAll : dailyAll.filter((g) => g.group_type === dailyTypeFilter);
-    return { manual, concept, smart, dailyAll, dailyFiltered };
+    return { special, manual, concept, smart, dailyAll, dailyFiltered };
   }, [groups, dailyTypeFilter]);
 
   useEffect(() => {
@@ -275,6 +276,39 @@ export const WatchlistScreenerPage: React.FC<WatchlistScreenerPageProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
           {/* Left Partitioned Groups Sidebar */}
           <div className="lg:col-span-3 rounded-xl bg-terminal-surface border border-terminal-border p-3 space-y-3 max-h-[calc(100vh-148px)] overflow-y-auto">
+            {/* Section 0: Pinned Special & SSP Pattern Groups */}
+            {partitioned.special.length > 0 && (
+              <div className="space-y-1 pb-2.5 border-b border-terminal-border/70">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-amber-300 py-0.5">
+                  <span className="flex items-center gap-1">
+                    <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                    Special & SSP 形态专用组
+                  </span>
+                </div>
+                <div className="space-y-1 pl-1">
+                  {partitioned.special.map((g) => (
+                    <div
+                      key={g.id}
+                      onClick={() => setActiveGroupId(g.id)}
+                      className={`px-2.5 py-1.5 rounded-lg cursor-pointer flex items-center justify-between text-xs border transition ${
+                        activeGroup?.id === g.id
+                          ? 'bg-amber-500/20 border-amber-500/55 text-slate-100'
+                          : 'bg-terminal-bg/80 border-amber-500/20 text-slate-200 hover:bg-terminal-hover'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: g.color }} />
+                        <span className="truncate font-semibold">{g.name}</span>
+                      </span>
+                      <span className="font-mono text-[11px] text-amber-300 shrink-0">
+                        {g.group_type === 'special_live' && g.meta?.special_open === false ? '🔒14:00' : g.count}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Section 1: Recent Concept Resonance Clusters */}
             <div className="space-y-1">
               <button

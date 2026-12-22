@@ -1,0 +1,1543 @@
+"""
+AlphaReview Pattern Hunter Engine — Special & SSP (Extensible Pattern Architecture).
+First built-in pattern (`zt_shrink_doji`):
+  1. Hit limit-up at least once within the past N trading days (default 10, excl. ST)
+  2. Volume peaked on a prior day (`peak_vol_date`) after/around the latest ZT and has been shrinking
+     (strictly monotonic OR downward trend with <= 1 minor bounce day)
+  3. Today's daily K-line (real-time intraday OHLCV stitched when live!) forms a small-body Doji
+     (|close - open| / pre_close < 1.0%, with real shadows/amplitude >= 1.0%)
+Lifecycle State Machine:
+  - Trading day 09:15 ~ 13:59: Special is LOCKED; previous day's Special automatically rolls into SSP;
+    SSP automatically removes stocks > 10 trading days since last ZT (and optional breakdown filter).
+  - Trading day 14:00 ~ 15:02: Special UNLOCKS in LIVE mode (re-scans ~400 10d-ZT pool via Tencent in ~0.35s,
+    projecting full-day volume fairly via A-share U-shaped intraday progress ratio!).
+  - Post-close / Overnight / Weekend: Frozen Special list stays readable until next trading day 09:15!
+"""
+import datetime
+import json
+import sqlite3
+import time
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from backend.core.concept_repo import is_noise_concept, split_concept_text
+from backend.core.feed.tencent_feed import fetch_tencent_batch
+from backend.core.live_market import _estimate_volume_progress_ratio, get_market_session_info
+from backend.core.stock_utils import extract_reason_themes
+
+PATTERN_ID = "zt_shrink_doji"
+CONFIG_SETTING_KEY = "special_pattern_config_v1"
+ROLLOVER_SETTING_KEY = "special_last_rollover_date"
+SEEDED_SETTING_KEY = "special_initial_seeded_v1"
+
+DEFAULT_SPECIAL_CONFIG: Dict[str, Any] = {
+    "zt_lookback_days": 10,
+    "max_body_pct": 1.0,
+    "min_amp_pct": 1.0,
+    "max_shrink_ratio": 0.68,
+    "max_bounce_days": 1,
+    "max_bounce_ratio": 1.20,
+    "max_bounce_vs_peak": 0.82,
+    "min_days_after_peak": 1,
+    "use_projected_vol_intraday": True,
+    "exclude_st": True,
+    "open_time": "14:00",
+    "close_rollover_time": "09:15",
+    "ssp_expire_zt_days": 10,
+    "ssp_remove_on_breakdown": True,
+    "ssp_breakdown_pct": -5.0,
+    "allow_early_preview": False,
+}
+
+
+def get_special_config(conn: sqlite3.Connection) -> Dict[str, Any]:
+    row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (CONFIG_SETTING_KEY,)).fetchone()
+    cfg = dict(DEFAULT_SPECIAL_CONFIG)
+    if row and row["value"]:
+        try:
+            saved = json.loads(row["value"])
+            if isinstance(saved, dict):
+                for k, v in saved.items():
+                    if k in cfg:
+                        cfg[k] = v
+        except Exception:
+            pass
+    return cfg
+
+
+def save_special_config(conn: sqlite3.Connection, patch: Dict[str, Any]) -> Dict[str, Any]:
+    cfg = get_special_config(conn)
+    for k, v in patch.items():
+        if k in DEFAULT_SPECIAL_CONFIG and v is not None:
+            cfg[k] = v
+    # Clamp numeric bounds safely
+    cfg["zt_lookback_days"] = max(3, min(30, int(cfg["zt_lookback_days"])))
+    cfg["max_body_pct"] = max(0.1, min(3.0, float(cfg["max_body_pct"])))
+    cfg["min_amp_pct"] = max(0.2, min(5.0, float(cfg["min_amp_pct"])))
+    cfg["max_shrink_ratio"] = max(0.2, min(0.95, float(cfg["max_shrink_ratio"])))
+    cfg["max_bounce_days"] = max(0, min(3, int(cfg["max_bounce_days"])))
+    cfg["max_bounce_ratio"] = max(1.0, min(1.5, float(cfg["max_bounce_ratio"])))
+    cfg["max_bounce_vs_peak"] = max(0.5, min(0.98, float(cfg["max_bounce_vs_peak"])))
+    cfg["min_days_after_peak"] = max(1, min(5, int(cfg["min_days_after_peak"])))
+    cfg["ssp_expire_zt_days"] = max(3, min(30, int(cfg["ssp_expire_zt_days"])))
+    cfg["ssp_breakdown_pct"] = max(-15.0, min(-1.0, float(cfg["ssp_breakdown_pct"])))
+    cfg["use_projected_vol_intraday"] = bool(cfg["use_projected_vol_intraday"])
+    cfg["exclude_st"] = bool(cfg["exclude_st"])
+    cfg["ssp_remove_on_breakdown"] = bool(cfg["ssp_remove_on_breakdown"])
+    cfg["allow_early_preview"] = bool(cfg["allow_early_preview"])
+
+    conn.execute(
+        """
+        INSERT INTO app_settings (key, value, updated_at)
+        VALUES (?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP
+        """,
+        (CONFIG_SETTING_KEY, json.dumps(cfg, ensure_ascii=False)),
+    )
+    return cfg
+
+
+def _get_trading_dates_up_to(conn: sqlite3.Connection, ref_date: str, limit: int = 30) -> List[str]:
+    """Return up to `limit` trading dates <= ref_date in chronological ASC order (includes ref_date if trading day)."""
+    cal_rows = conn.execute(
+        "SELECT cal_date FROM trade_calendar WHERE is_open = 1 AND cal_date <= ? ORDER BY cal_date DESC LIMIT ?",
+        (ref_date, limit),
+    ).fetchall()
+    if cal_rows:
+        return [r[0] for r in reversed(cal_rows)]
+    bar_rows = conn.execute(
+        "SELECT DISTINCT trade_date FROM daily_bars WHERE trade_date <= ? ORDER BY trade_date DESC LIMIT ?",
+        (ref_date, limit),
+    ).fetchall()
+    return [r[0] for r in reversed(bar_rows)]
+
+
+def _count_trading_days_between(conn: sqlite3.Connection, start_date: str, end_date: str) -> int:
+    """Number of trading days strictly AFTER start_date up to and including end_date."""
+    if not start_date or not end_date or end_date <= start_date:
+        return 0
+    r = conn.execute(
+        "SELECT COUNT(*) FROM trade_calendar WHERE is_open = 1 AND cal_date > ? AND cal_date <= ?",
+        (start_date, end_date),
+    ).fetchone()
+    if r and r[0] > 0:
+        return int(r[0])
+    r2 = conn.execute(
+        "SELECT COUNT(DISTINCT trade_date) FROM daily_bars WHERE trade_date > ? AND trade_date <= ?",
+        (start_date, end_date),
+    ).fetchone()
+    return int(r2[0]) if r2 else 0
+
+
+def get_special_window_status(conn: sqlite3.Connection, cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Compute authoritative Special open/locked phase, active date, and countdown seconds."""
+    c = cfg or get_special_config(conn)
+    sess = get_market_session_info(conn)
+    now = datetime.datetime.now()
+    today = sess["today"]
+    hhmm = now.strftime("%H:%M")
+    open_time = str(c.get("open_time") or "14:00")
+    rollover_time = str(c.get("close_rollover_time") or "09:15")
+    is_trading = bool(sess["is_trading_day"])
+
+    # Determine latest archived trade date <= today
+    r_prev = conn.execute(
+        "SELECT MAX(trade_date) FROM daily_bars WHERE trade_date < ?", (today,)
+    ).fetchone()
+    prev_data_date = (r_prev[0] if (r_prev and r_prev[0]) else sess.get("prev_trade_date")) or today
+
+    r_latest = conn.execute(
+        "SELECT MAX(trade_date) FROM daily_bars WHERE trade_date <= ?", (today,)
+    ).fetchone()
+    latest_data_date = (r_latest[0] if (r_latest and r_latest[0]) else prev_data_date) or today
+
+    seconds_to_open = 0
+    if is_trading and rollover_time <= hhmm < open_time:
+        # Morning / midday locked window!
+        oh, om = [int(x) for x in open_time.split(":")]
+        open_dt = now.replace(hour=oh, minute=om, second=0, microsecond=0)
+        seconds_to_open = max(0, int((open_dt - now).total_seconds()))
+        phase = "morning_locked"
+        phase_label = f"闭门蓄力中 · {open_time} 自动开放"
+        special_open = False
+        is_live_scan = False
+        active_date = today
+    elif is_trading and open_time <= hhmm <= "15:02":
+        phase = "live_open"
+        phase_label = "尾盘实时扫描开放中"
+        special_open = True
+        is_live_scan = True
+        active_date = today
+    elif is_trading and hhmm > "15:02":
+        phase = "post_close_frozen"
+        phase_label = f"今日已定格 · 次日 {rollover_time} 移入 SSP"
+        special_open = True
+        is_live_scan = False
+        active_date = today
+    else:
+        # Before 09:15 on a trading day OR weekend/holiday -> keep previous day's frozen Special readable!
+        phase = "overnight_review"
+        phase_label = f"盘后复盘可读 · 下一交易日 {rollover_time} 移入 SSP"
+        special_open = True
+        is_live_scan = False
+        active_date = latest_data_date if latest_data_date < today else prev_data_date
+
+    return {
+        "today": today,
+        "now_time": now.strftime("%H:%M:%S"),
+        "is_trading_day": is_trading,
+        "market_phase": sess["phase"],
+        "is_live_session": sess["is_live_session"],
+        "phase": phase,
+        "phase_label": phase_label,
+        "special_open": special_open,
+        "effective_open": special_open or bool(c.get("allow_early_preview")),
+        "is_live_scan": is_live_scan,
+        "active_date": active_date,
+        "open_time": open_time,
+        "rollover_time": rollover_time,
+        "seconds_to_open": seconds_to_open,
+        "vol_progress_ratio": round(_estimate_volume_progress_ratio(), 3) if is_live_scan else 1.0,
+    }
+
+
+def _log_audit(
+    conn: sqlite3.Connection,
+    event_date: str,
+    action: str,
+    ts_code: str,
+    name: str,
+    reason: str,
+    meta: Optional[Dict[str, Any]] = None,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO special_pool_audit_log (event_date, event_time, action, ts_code, name, reason, meta_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            event_date,
+            datetime.datetime.now().strftime("%H:%M:%S"),
+            action,
+            ts_code,
+            name,
+            reason,
+            json.dumps(meta or {}, ensure_ascii=False),
+        ),
+    )
+
+
+def evaluate_doji_candidate(
+    bars_asc: List[Dict[str, Any]],
+    zt_info: Dict[str, Any],
+    cfg: Dict[str, Any],
+    target_date: str,
+    vol_progress_ratio: float = 1.0,
+    is_live_bar: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """
+    Evaluate whether a single stock on `target_date` matches the Shrinking-Volume Doji after 10d ZT pattern.
+    Returns rich scored match payload (including inline volume sparkline) or None.
+    """
+    if not bars_asc or bars_asc[-1]["trade_date"] != target_date:
+        return None
+
+    today_b = bars_asc[-1]
+    last_zt_date = str(zt_info.get("last_zt_date") or "")
+    if not last_zt_date or last_zt_date >= target_date:
+        return None
+
+    o = float(today_b.get("open") or 0.0)
+    h = float(today_b.get("high") or 0.0)
+    l = float(today_b.get("low") or 0.0)
+    c = float(today_b.get("close") or 0.0)
+    pc = float(today_b.get("pre_close") or o or 0.0)
+    today_vol_raw = float(today_b.get("vol") or 0.0)
+    if o <= 0 or c <= 0 or pc <= 0 or today_vol_raw <= 0:
+        return None
+
+    # 1. Doji geometry check
+    body_pct = abs(c - o) / pc * 100.0
+    amp_pct = ((h - l) / pc * 100.0) if (h >= l and l > 0) else 0.0
+    if body_pct >= float(cfg["max_body_pct"]):
+        return None
+    if amp_pct < float(cfg["min_amp_pct"]):
+        return None
+
+    # Exclude today's limit-up / limit-down stocks (not a balanced doji)
+    pct_chg = float(today_b.get("pct_chg") if today_b.get("pct_chg") is not None else ((c / pc - 1.0) * 100.0))
+    if abs(pct_chg) >= 9.5:
+        return None
+
+    # 2. Locate peak volume day around/after latest ZT (strictly before today)
+    zt_idx = next((i for i, b in enumerate(bars_asc) if b["trade_date"] == last_zt_date), -1)
+    if zt_idx < 0:
+        return None
+    search_start = max(0, zt_idx - 1)
+    before_today = bars_asc[search_start:-1]
+    if not before_today:
+        return None
+
+    peak_rel = max(range(len(before_today)), key=lambda i: float(before_today[i].get("vol") or 0.0))
+    peak_idx = search_start + peak_rel
+    seq = bars_asc[peak_idx:]  # [peak_day, ..., today]
+    days_after_peak = len(seq) - 1
+    if days_after_peak < int(cfg["min_days_after_peak"]):
+        return None
+
+    # Fair intraday volume projection when live before 15:00
+    use_proj = bool(is_live_bar and cfg.get("use_projected_vol_intraday") and 0.12 <= vol_progress_ratio < 0.99)
+    eff_today_vol = (today_vol_raw / vol_progress_ratio) if use_proj else today_vol_raw
+
+    vols = [float(b.get("vol") or 0.0) for b in seq[:-1]] + [eff_today_vol]
+    peak_vol = vols[0]
+    if peak_vol <= 0:
+        return None
+
+    shrink_ratio = eff_today_vol / peak_vol
+    raw_shrink_ratio = today_vol_raw / peak_vol
+    if shrink_ratio > float(cfg["max_shrink_ratio"]):
+        return None
+
+    # Today itself shouldn't be suddenly surging above yesterday's volume
+    if len(vols) >= 2 and vols[-1] > vols[-2] * 1.05:
+        return None
+
+    # Check shrinking trajectory (allow up to `max_bounce_days` minor bounce without breaking trend)
+    bounce_days = 0
+    bounce_indices: Set[int] = set()
+    max_bounce_ratio = float(cfg["max_bounce_ratio"])
+    max_bounce_vs_peak = float(cfg["max_bounce_vs_peak"])
+    for i in range(1, len(vols)):
+        if vols[i] > vols[i - 1]:
+            if vols[i] <= vols[i - 1] * max_bounce_ratio and vols[i] < peak_vol * max_bounce_vs_peak:
+                bounce_days += 1
+                bounce_indices.add(i)
+            else:
+                return None
+    if bounce_days > int(cfg["max_bounce_days"]):
+        return None
+
+    # Ensure overall linear slope is negative when len(vols) >= 3
+    if len(vols) >= 3:
+        n = len(vols)
+        mean_x = (n - 1) / 2.0
+        mean_y = sum(vols) / n
+        num = sum((i - mean_x) * (vols[i] - mean_y) for i in range(n))
+        if num >= 0:
+            return None
+
+    # 3. Shadow shape & Structural position analysis
+    upper_shadow = max(0.0, h - max(o, c)) / pc * 100.0
+    lower_shadow = max(0.0, min(o, c) - l) / pc * 100.0
+    if lower_shadow >= max(body_pct * 1.8, 1.0) and lower_shadow >= upper_shadow * 1.35:
+        doji_shape = "长下影探底星"
+    elif upper_shadow >= max(body_pct * 1.8, 1.0) and upper_shadow >= lower_shadow * 1.35:
+        doji_shape = "长上影试盘星"
+    elif body_pct <= 0.30:
+        doji_shape = "极致十字星"
+    else:
+        doji_shape = "标准小星线"
+
+    zt_bar = bars_asc[zt_idx]
+    zt_open = float(zt_bar.get("open") or zt_bar.get("low") or 0.0)
+    dist_zt_open_pct = round((c / zt_open - 1.0) * 100.0, 2) if zt_open > 0 else None
+    hold_zt_open = bool(zt_open > 0 and c >= zt_open * 0.99)
+
+    closes = [float(b.get("close") or 0.0) for b in bars_asc if b.get("close")]
+    ma5 = round(sum(closes[-5:]) / min(5, len(closes)), 2) if len(closes) >= 3 else None
+    ma10 = round(sum(closes[-10:]) / min(10, len(closes)), 2) if len(closes) >= 5 else None
+
+    if hold_zt_open:
+        pos_tag = "守起涨位"
+    elif ma10 and c >= ma10 * 0.97:
+        pos_tag = "回踩MA10"
+    else:
+        pos_tag = "已破起涨位"
+
+    # 4. Composite Quality Score (0-100) & S / A / B Grade
+    score = 0.0
+    # Body tightness (0% -> 32 pts, 1% -> 6 pts)
+    score += max(4.0, (1.0 - min(body_pct, 1.0)) * 32.0)
+    # Volume shrink purity
+    score += 20.0 if bounce_days == 0 else 10.0
+    # Shrink depth (sweet spot 20%-55%)
+    if shrink_ratio <= 0.45:
+        score += 22.0
+    elif shrink_ratio <= 0.58:
+        score += 17.0
+    else:
+        score += 11.0
+    # Structural support
+    if hold_zt_open:
+        score += 14.0
+    elif pos_tag == "回踩MA10":
+        score += 7.0
+    # Shadow support bonus
+    if doji_shape == "长下影探底星":
+        score += 7.0
+    elif doji_shape == "极致十字星":
+        score += 5.0
+    # Golden washout duration (2-5 days after peak)
+    if 2 <= days_after_peak <= 5:
+        score += 5.0
+    elif days_after_peak == 1:
+        score += 2.0
+
+    score = round(min(99.0, score), 1)
+    grade = "S" if score >= 78 else ("A" if score >= 62 else "B")
+
+    # Inline volume sparkline from peak day -> today
+    sparkline = []
+    for idx_s, b in enumerate(seq):
+        v = vols[idx_s]
+        sparkline.append(
+            {
+                "date": b["trade_date"],
+                "vol": round(v, 1),
+                "ratio": round(v / peak_vol, 3),
+                "is_peak": idx_s == 0,
+                "is_bounce": idx_s in bounce_indices,
+                "is_today": idx_s == len(seq) - 1,
+                "is_up": float(b.get("close") or 0) >= float(b.get("open") or 0),
+            }
+        )
+
+    days_since_zt = len(bars_asc) - 1 - zt_idx
+
+    return {
+        "ts_code": today_b["ts_code"],
+        "name": zt_info.get("name") or today_b["ts_code"],
+        "industry": zt_info.get("industry") or "",
+        "board_type": zt_info.get("board_type") or "main",
+        "circ_mv": zt_info.get("circ_mv"),
+        "reason": zt_info.get("reason") or "",
+        "concepts": zt_info.get("concepts") or [],
+        "trade_date": target_date,
+        "last_zt_date": last_zt_date,
+        "days_since_zt": days_since_zt,
+        "zt_count_10d": int(zt_info.get("zt_cnt") or 1),
+        "max_lb_10d": int(zt_info.get("max_lb") or 1),
+        "peak_vol_date": seq[0]["trade_date"],
+        "peak_vol": round(peak_vol, 1),
+        "days_after_peak": days_after_peak,
+        "today_vol_raw": round(today_vol_raw, 1),
+        "today_vol_eff": round(eff_today_vol, 1),
+        "is_projected_vol": use_proj,
+        "shrink_ratio": round(shrink_ratio, 3),
+        "shrink_pct": round(shrink_ratio * 100.0, 1),
+        "raw_shrink_pct": round(raw_shrink_ratio * 100.0, 1),
+        "bounce_days": bounce_days,
+        "is_strict_monotonic": bounce_days == 0,
+        "open": round(o, 2),
+        "high": round(h, 2),
+        "low": round(l, 2),
+        "close": round(c, 2),
+        "pre_close": round(pc, 2),
+        "pct_chg": round(pct_chg, 2),
+        "amount_yi": round(float(today_b.get("amount") or 0.0) / 1e8, 2),
+        "body_pct": round(body_pct, 2),
+        "amp_pct": round(amp_pct, 2),
+        "upper_shadow_pct": round(upper_shadow, 2),
+        "lower_shadow_pct": round(lower_shadow, 2),
+        "doji_shape": doji_shape,
+        "hold_zt_open": hold_zt_open,
+        "dist_zt_open_pct": dist_zt_open_pct,
+        "pos_tag": pos_tag,
+        "ma5": ma5,
+        "ma10": ma10,
+        "pattern_score": score,
+        "pattern_grade": grade,
+        "vol_sparkline": sparkline,
+        "is_live": is_live_bar,
+    }
+
+
+def scan_special_candidates(
+    conn: sqlite3.Connection,
+    target_date: str,
+    cfg: Optional[Dict[str, Any]] = None,
+    use_live_quotes: bool = False,
+) -> Dict[str, Any]:
+    """
+    Scan ALL stocks that hit limit-up within the past `zt_lookback_days` trading days for `target_date`.
+    When `use_live_quotes=True`, fetches real-time Tencent quotes for the ~400 candidate stocks in ~0.35s
+    and stitches today's live candle on top of historical daily_bars!
+    """
+    t0 = time.time()
+    c = cfg or get_special_config(conn)
+    lookback = int(c["zt_lookback_days"])
+    # Fetch slightly wider window (lookback + 4) so peak-day before ZT & MA10 always have bars
+    cal_dates = _get_trading_dates_up_to(conn, target_date, limit=lookback + 4)
+    if not cal_dates:
+        return {"trade_date": target_date, "candidate_count": 0, "matches": [], "live_quotes": {}, "elapsed_ms": 0}
+    zt_dates = cal_dates[-lookback:] if len(cal_dates) >= lookback else cal_dates
+    if target_date not in cal_dates:
+        cal_dates.append(target_date)
+    if target_date not in zt_dates:
+        zt_dates = (zt_dates + [target_date])[-lookback:]
+
+    d_ph = ",".join("?" for _ in zt_dates)
+    st_clause = "AND r.is_st = 0" if c.get("exclude_st", True) else ""
+    zt_rows = conn.execute(
+        f"""
+        SELECT r.ts_code,
+               MAX(r.trade_date) AS last_zt_date,
+               COUNT(*) AS zt_cnt,
+               MAX(r.lianban_days) AS max_lb,
+               MAX(COALESCE(NULLIF(r.name, ''), sb.name, r.ts_code)) AS name,
+               MAX(COALESCE(NULLIF(r.industry, ''), sb.industry, '')) AS industry,
+               MAX(COALESCE(NULLIF(r.board_type, ''), sb.board, 'main')) AS board_type,
+               MAX(COALESCE(r.circ_mv, sb.circ_mv)) AS circ_mv
+        FROM limit_up_records r
+        LEFT JOIN stock_basic sb ON r.ts_code = sb.ts_code
+        WHERE r.trade_date IN ({d_ph}) {st_clause}
+        GROUP BY r.ts_code
+        """,
+        zt_dates,
+    ).fetchall()
+
+    if not zt_rows:
+        return {"trade_date": target_date, "candidate_count": 0, "matches": [], "live_quotes": {}, "elapsed_ms": 0}
+
+    zt_map: Dict[str, Dict[str, Any]] = {}
+    for r in zt_rows:
+        item = dict(r)
+        zt_map[item["ts_code"]] = item
+
+    codes = list(zt_map.keys())
+    c_ph = ",".join("?" for _ in codes)
+
+    # Pull latest ZT reason & concepts per candidate
+    for lr in conn.execute(
+        f"""
+        SELECT ts_code, trade_date, reason, kpl_theme
+        FROM limit_up_records
+        WHERE trade_date IN ({d_ph}) AND ts_code IN ({c_ph})
+        ORDER BY trade_date DESC
+        """,
+        [*zt_dates, *codes],
+    ).fetchall():
+        ent = zt_map.get(lr["ts_code"])
+        if ent and not ent.get("reason"):
+            ent["reason"] = lr["reason"] or lr["kpl_theme"] or ""
+            tags = [t for t in extract_reason_themes(lr["reason"] or "") + split_concept_text(lr["kpl_theme"] or "") if not is_noise_concept(t)]
+            ent["concepts"] = list(dict.fromkeys(tags))[:3]
+
+    # Pull historical daily bars across cal_dates
+    b_ph = ",".join("?" for _ in cal_dates)
+    by_code: Dict[str, List[Dict[str, Any]]] = {}
+    for b in conn.execute(
+        f"""
+        SELECT ts_code, trade_date, open, high, low, close, pre_close, pct_chg, vol, amount
+        FROM daily_bars
+        WHERE trade_date IN ({b_ph}) AND ts_code IN ({c_ph})
+        ORDER BY ts_code, trade_date ASC
+        """,
+        [*cal_dates, *codes],
+    ).fetchall():
+        by_code.setdefault(b["ts_code"], []).append(dict(b))
+
+    # Optionally overlay real-time Tencent OHLCV candle for `target_date`
+    live_quote_map: Dict[str, Dict[str, Any]] = {}
+    vol_progress = 1.0
+    if use_live_quotes:
+        vol_progress = _estimate_volume_progress_ratio()
+        if vol_progress <= 0:
+            vol_progress = 1.0
+        snap = fetch_tencent_batch(codes)
+        for q in snap.get("quotes") or []:
+            if not q.get("price") or not q.get("vol"):
+                continue
+            q_date = q.get("quote_date") or target_date
+            if q_date != target_date:
+                continue
+            live_quote_map[q["ts_code"]] = q
+            live_bar = {
+                "ts_code": q["ts_code"],
+                "trade_date": target_date,
+                "open": q["open"] or q["price"],
+                "high": q["high"] or max(q["open"] or q["price"], q["price"]),
+                "low": q["low"] or min(q["open"] or q["price"], q["price"]),
+                "close": q["price"],
+                "pre_close": q["pre_close"] or q["open"] or q["price"],
+                "pct_chg": q["pct_chg"],
+                "vol": q["vol"],
+                "amount": (q.get("amount_wan") or 0.0) * 1e4,
+            }
+            blist = by_code.setdefault(q["ts_code"], [])
+            if blist and blist[-1]["trade_date"] == target_date:
+                blist[-1] = live_bar
+            else:
+                blist.append(live_bar)
+
+    matches: List[Dict[str, Any]] = []
+    for code, zinfo in zt_map.items():
+        blist = by_code.get(code)
+        if not blist:
+            continue
+        # Only mark as live_bar if quote actually came from Tencent intraday stream
+        is_live_b = bool(use_live_quotes and code in live_quote_map)
+        m = evaluate_doji_candidate(
+            blist,
+            zinfo,
+            c,
+            target_date=target_date,
+            vol_progress_ratio=vol_progress if is_live_b else 1.0,
+            is_live_bar=is_live_b,
+        )
+        if m:
+            matches.append(m)
+
+    matches.sort(key=lambda x: (-x["pattern_score"], x["body_pct"], x["shrink_ratio"]))
+    return {
+        "trade_date": target_date,
+        "candidate_count": len(codes),
+        "matches": matches,
+        "live_quotes": live_quote_map,
+        "vol_progress_ratio": round(vol_progress, 3),
+        "elapsed_ms": round((time.time() - t0) * 1000, 1),
+    }
+
+
+def persist_special_scan(
+    conn: sqlite3.Connection,
+    scan_res: Dict[str, Any],
+    is_live_session: bool = False,
+) -> Dict[str, int]:
+    """
+    Persist today's Special scan into `special_pool_entries` (`pool_type='special'`):
+    - New hits -> insert/update as status='active'
+    - Previously active hits on the SAME `trade_date` that moved out of Doji during 14:00-15:00
+      -> mark `detached_up` (surging!) or `detached_down` instead of silently disappearing!
+    - Preserves `muted` items so user-muted stocks don't pop back up.
+    """
+    td = scan_res["trade_date"]
+    matches = scan_res.get("matches") or []
+    live_quotes = scan_res.get("live_quotes") or {}
+    matched_codes = {m["ts_code"] for m in matches}
+
+    # Clear stale Special rows from OLDER dates (safety guard if rollover ran late)
+    existing_rows = {
+        r["ts_code"]: dict(r)
+        for r in conn.execute(
+            "SELECT * FROM special_pool_entries WHERE pool_type = 'special' AND pattern_id = ?",
+            (PATTERN_ID,),
+        ).fetchall()
+    }
+
+    added_cnt = 0
+    for m in matches:
+        code = m["ts_code"]
+        ex = existing_rows.get(code)
+        if ex and ex["status"] == "muted" and ex["latest_special_date"] == td:
+            continue
+        meta_payload = {
+            "doji_shape": m["doji_shape"],
+            "pos_tag": m["pos_tag"],
+            "hold_zt_open": m["hold_zt_open"],
+            "dist_zt_open_pct": m["dist_zt_open_pct"],
+            "days_since_zt": m["days_since_zt"],
+            "days_after_peak": m["days_after_peak"],
+            "zt_count_10d": m["zt_count_10d"],
+            "max_lb_10d": m["max_lb_10d"],
+            "bounce_days": m["bounce_days"],
+            "amp_pct": m["amp_pct"],
+            "upper_shadow_pct": m["upper_shadow_pct"],
+            "lower_shadow_pct": m["lower_shadow_pct"],
+            "today_vol_raw": m["today_vol_raw"],
+            "today_vol_eff": m["today_vol_eff"],
+            "is_projected_vol": m["is_projected_vol"],
+            "raw_shrink_pct": m["raw_shrink_pct"],
+            "amount_yi": m["amount_yi"],
+            "reason": m["reason"],
+            "concepts": m["concepts"],
+            "vol_sparkline": m["vol_sparkline"],
+            "circ_mv": m["circ_mv"],
+            "ma5": m["ma5"],
+            "ma10": m["ma10"],
+        }
+        if not ex or ex["latest_special_date"] != td:
+            added_cnt += 1
+            _log_audit(
+                conn,
+                td,
+                "enter_special",
+                code,
+                m["name"],
+                f"命中{m['pattern_grade']}级{m['doji_shape']} (实体{m['body_pct']}%, 缩量{m['shrink_pct']}%)",
+                {"score": m["pattern_score"], "body_pct": m["body_pct"], "shrink_pct": m["shrink_pct"]},
+            )
+        conn.execute(
+            """
+            INSERT INTO special_pool_entries (
+                pool_type, pattern_id, ts_code, name, industry, board_type,
+                first_special_date, latest_special_date, last_zt_date, peak_vol_date,
+                trigger_close, trigger_low, trigger_pct_chg, trigger_body_pct,
+                trigger_shrink_ratio, hit_count, pattern_grade, pattern_score,
+                status, removed_date, remove_reason, meta_json, updated_at
+            ) VALUES (
+                'special', ?, ?, ?, ?, ?,
+                ?, ?, ?, ?,
+                ?, ?, ?, ?,
+                ?, 1, ?, ?,
+                'active', '', '', ?, CURRENT_TIMESTAMP
+            )
+            ON CONFLICT(pool_type, pattern_id, ts_code) DO UPDATE SET
+                name = excluded.name,
+                industry = excluded.industry,
+                board_type = excluded.board_type,
+                latest_special_date = excluded.latest_special_date,
+                last_zt_date = excluded.last_zt_date,
+                peak_vol_date = excluded.peak_vol_date,
+                trigger_close = excluded.trigger_close,
+                trigger_low = excluded.trigger_low,
+                trigger_pct_chg = excluded.trigger_pct_chg,
+                trigger_body_pct = excluded.trigger_body_pct,
+                trigger_shrink_ratio = excluded.trigger_shrink_ratio,
+                pattern_grade = excluded.pattern_grade,
+                pattern_score = excluded.pattern_score,
+                status = CASE WHEN special_pool_entries.status = 'muted' AND special_pool_entries.latest_special_date = excluded.latest_special_date THEN 'muted' ELSE 'active' END,
+                meta_json = excluded.meta_json,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                PATTERN_ID,
+                code,
+                m["name"],
+                m["industry"],
+                m["board_type"],
+                td,
+                td,
+                m["last_zt_date"],
+                m["peak_vol_date"],
+                m["close"],
+                m["low"],
+                m["pct_chg"],
+                m["body_pct"],
+                m["shrink_ratio"],
+                m["pattern_grade"],
+                m["pattern_score"],
+                json.dumps(meta_payload, ensure_ascii=False),
+            ),
+        )
+
+    # Handle previously active rows from today that detached (e.g. surged or dropped after 14:00!)
+    detached_cnt = 0
+    for code, ex in existing_rows.items():
+        if code in matched_codes:
+            continue
+        if ex["latest_special_date"] != td:
+            # Stale row from another date that wasn't rolled over yet -> remove from Special
+            conn.execute("DELETE FROM special_pool_entries WHERE id = ?", (ex["id"],))
+            continue
+        if ex["status"] == "muted":
+            continue
+        if is_live_session:
+            lq = live_quotes.get(code)
+            cur_pct = lq.get("pct_chg") if lq else None
+            trig_pct = ex.get("trigger_pct_chg") or 0.0
+            if cur_pct is not None and (cur_pct >= trig_pct + 1.2 or cur_pct >= 2.5):
+                new_st = "detached_up"
+                reason = f"盘中拉升脱离 (现{cur_pct:+.2f}%)"
+            else:
+                new_st = "detached_down"
+                reason = f"盘中波动脱离 ({cur_pct:+.2f}%)" if cur_pct is not None else "盘中不再满足形态"
+            conn.execute(
+                "UPDATE special_pool_entries SET status = ?, remove_reason = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (new_st, reason, ex["id"]),
+            )
+            detached_cnt += 1
+        else:
+            # Post-close config change re-scan -> remove non-matching items cleanly
+            conn.execute("DELETE FROM special_pool_entries WHERE id = ?", (ex["id"],))
+
+    return {"active": len(matches), "newly_added": added_cnt, "detached": detached_cnt}
+
+
+def clean_ssp_pool(conn: sqlite3.Connection, ref_date: str, cfg: Optional[Dict[str, Any]] = None) -> Dict[str, int]:
+    """
+    Inspect all active/breakout SSP entries as of `ref_date`:
+      1. Update `last_zt_date` & mark `breakout` if stock hit a NEW limit-up after entering SSP!
+      2. Remove if `trading_days_since_last_zt > ssp_expire_zt_days` (default 10 trading days).
+      3. Optionally remove if post-entry bar broke below `trigger_low` with heavy drop <= `ssp_breakdown_pct`.
+    """
+    c = cfg or get_special_config(conn)
+    max_days = int(c["ssp_expire_zt_days"])
+    remove_brk = bool(c.get("ssp_remove_on_breakdown", True))
+    brk_pct = float(c.get("ssp_breakdown_pct", -5.0))
+
+    rows = conn.execute(
+        """
+        SELECT * FROM special_pool_entries
+        WHERE pool_type = 'ssp' AND pattern_id = ? AND status IN ('active', 'breakout')
+        """,
+        (PATTERN_ID,),
+    ).fetchall()
+    if not rows:
+        return {"checked": 0, "expired": 0, "breakdown": 0, "breakout": 0}
+
+    expired_cnt = 0
+    breakdown_cnt = 0
+    breakout_cnt = 0
+
+    for r in rows:
+        code = r["ts_code"]
+        last_zt = r["last_zt_date"]
+        latest_sp_date = r["latest_special_date"]
+        trig_low = r["trigger_low"]
+
+        # 1. Check if stock hit a NEW limit-up since `latest_special_date` up to `ref_date`
+        new_zt = conn.execute(
+            """
+            SELECT MAX(trade_date) AS max_d
+            FROM limit_up_records
+            WHERE ts_code = ? AND trade_date > ? AND trade_date <= ? AND is_st = 0
+            """,
+            (code, latest_sp_date, ref_date),
+        ).fetchone()
+        if new_zt and new_zt["max_d"]:
+            nz = str(new_zt["max_d"])
+            if nz > last_zt:
+                last_zt = nz
+                conn.execute(
+                    "UPDATE special_pool_entries SET last_zt_date = ?, status = 'breakout', updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                    (last_zt, r["id"]),
+                )
+                if r["status"] != "breakout":
+                    breakout_cnt += 1
+                    _log_audit(
+                        conn,
+                        nz,
+                        "breakout_zt",
+                        code,
+                        r["name"],
+                        f"SSP 跟踪期间放量涨停爆发 ({nz})！已自动刷新10日有效期",
+                    )
+
+        # 2. Check expiration (> N trading days since last limit-up)
+        days_since = _count_trading_days_between(conn, last_zt, ref_date)
+        if days_since > max_days:
+            reason = f"距最后涨停({last_zt})已过 {days_since} 个交易日 (超{max_days}日自动剔除)"
+            conn.execute(
+                """
+                UPDATE special_pool_entries
+                SET status = 'removed', removed_date = ?, remove_reason = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (ref_date, reason, r["id"]),
+            )
+            _log_audit(conn, ref_date, "remove_expired", code, r["name"], reason)
+            expired_cnt += 1
+            continue
+
+        # 3. Optional breakdown removal (heavy drop below doji low after entering SSP)
+        if remove_brk and trig_low and trig_low > 0 and r["status"] != "breakout":
+            bad_bar = conn.execute(
+                """
+                SELECT trade_date, close, pct_chg, vol
+                FROM daily_bars
+                WHERE ts_code = ? AND trade_date > ? AND trade_date <= ?
+                  AND close < ? AND pct_chg <= ?
+                ORDER BY trade_date DESC LIMIT 1
+                """,
+                (code, latest_sp_date, ref_date, trig_low * 0.992, brk_pct),
+            ).fetchone()
+            if bad_bar:
+                reason = f"{bad_bar['trade_date']} 破位大阴({bad_bar['pct_chg']:.1f}%)跌破十字星低点({trig_low:.2f})"
+                conn.execute(
+                    """
+                    UPDATE special_pool_entries
+                    SET status = 'removed', removed_date = ?, remove_reason = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (ref_date, reason, r["id"]),
+                )
+                _log_audit(conn, ref_date, "remove_breakdown", code, r["name"], reason)
+                breakdown_cnt += 1
+
+    return {
+        "checked": len(rows),
+        "expired": expired_cnt,
+        "breakdown": breakdown_cnt,
+        "breakout": breakout_cnt,
+    }
+
+
+def rollover_special_to_ssp(
+    conn: sqlite3.Connection,
+    today_iso: str,
+    cfg: Optional[Dict[str, Any]] = None,
+    force: bool = False,
+) -> Dict[str, Any]:
+    """
+    Morning 09:15 atomic rollover:
+      - Moves ALL prior-day active `Special` stocks into `SSP` (incrementing `hit_count` if already in SSP)
+      - Empties `Special` (closing it cleanly for morning trading)
+      - Runs `clean_ssp_pool` to remove expired (>10 trading days) & broken-down stocks
+      - Records `special_last_rollover_date = today_iso` so it runs exactly once per trading day.
+    """
+    c = cfg or get_special_config(conn)
+    row_lr = conn.execute("SELECT value FROM app_settings WHERE key = ?", (ROLLOVER_SETTING_KEY,)).fetchone()
+    last_roll = row_lr["value"] if row_lr else ""
+    if not force and last_roll >= today_iso:
+        return {"skipped": True, "moved": 0, "last_rollover_date": last_roll}
+
+    sp_rows = conn.execute(
+        """
+        SELECT * FROM special_pool_entries
+        WHERE pool_type = 'special' AND pattern_id = ?
+          AND status = 'active'
+          AND latest_special_date < ?
+        """,
+        (PATTERN_ID, today_iso),
+    ).fetchall()
+
+    moved = 0
+    for r in sp_rows:
+        code = r["ts_code"]
+        ex_ssp = conn.execute(
+            "SELECT * FROM special_pool_entries WHERE pool_type = 'ssp' AND pattern_id = ? AND ts_code = ?",
+            (PATTERN_ID, code),
+        ).fetchone()
+        if ex_ssp:
+            new_hits = (int(ex_ssp["hit_count"] or 1) + 1) if ex_ssp["status"] != "removed" else 1
+            first_d = ex_ssp["first_special_date"] if ex_ssp["status"] != "removed" else r["first_special_date"]
+            conn.execute(
+                """
+                UPDATE special_pool_entries
+                SET name = ?, industry = ?, board_type = ?,
+                    first_special_date = ?, latest_special_date = ?, entered_ssp_date = ?,
+                    last_zt_date = ?, peak_vol_date = ?,
+                    trigger_close = ?, trigger_low = ?, trigger_pct_chg = ?,
+                    trigger_body_pct = ?, trigger_shrink_ratio = ?,
+                    hit_count = ?, pattern_grade = ?, pattern_score = ?,
+                    status = 'active', removed_date = '', remove_reason = '',
+                    meta_json = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (
+                    r["name"],
+                    r["industry"],
+                    r["board_type"],
+                    first_d,
+                    r["latest_special_date"],
+                    today_iso,
+                    r["last_zt_date"],
+                    r["peak_vol_date"],
+                    r["trigger_close"],
+                    r["trigger_low"],
+                    r["trigger_pct_chg"],
+                    r["trigger_body_pct"],
+                    r["trigger_shrink_ratio"],
+                    new_hits,
+                    r["pattern_grade"],
+                    r["pattern_score"],
+                    r["meta_json"],
+                    ex_ssp["id"],
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO special_pool_entries (
+                    pool_type, pattern_id, ts_code, name, industry, board_type,
+                    first_special_date, latest_special_date, entered_ssp_date,
+                    last_zt_date, peak_vol_date, trigger_close, trigger_low,
+                    trigger_pct_chg, trigger_body_pct, trigger_shrink_ratio,
+                    hit_count, pattern_grade, pattern_score, status, meta_json, updated_at
+                ) VALUES (
+                    'ssp', ?, ?, ?, ?, ?,
+                    ?, ?, ?,
+                    ?, ?, ?, ?,
+                    ?, ?, ?,
+                    1, ?, ?, 'active', ?, CURRENT_TIMESTAMP
+                )
+                """,
+                (
+                    PATTERN_ID,
+                    code,
+                    r["name"],
+                    r["industry"],
+                    r["board_type"],
+                    r["first_special_date"],
+                    r["latest_special_date"],
+                    today_iso,
+                    r["last_zt_date"],
+                    r["peak_vol_date"],
+                    r["trigger_close"],
+                    r["trigger_low"],
+                    r["trigger_pct_chg"],
+                    r["trigger_body_pct"],
+                    r["trigger_shrink_ratio"],
+                    r["pattern_grade"],
+                    r["pattern_score"],
+                    r["meta_json"],
+                ),
+            )
+        _log_audit(
+            conn,
+            today_iso,
+            "move_to_ssp",
+            code,
+            r["name"],
+            f"早盘自动由 Special({r['latest_special_date']}) 迁入 SSP 追踪池",
+        )
+        moved += 1
+
+    # Close / clear Special entries from previous dates
+    conn.execute(
+        "DELETE FROM special_pool_entries WHERE pool_type = 'special' AND pattern_id = ? AND latest_special_date < ?",
+        (PATTERN_ID, today_iso),
+    )
+
+    # Clean expired / broken-down SSP stocks
+    cleanup = clean_ssp_pool(conn, today_iso, c)
+
+    conn.execute(
+        """
+        INSERT INTO app_settings (key, value, updated_at)
+        VALUES (?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP
+        """,
+        (ROLLOVER_SETTING_KEY, today_iso),
+    )
+    sync_special_watchlist_groups(conn, today_iso)
+    return {"skipped": False, "moved": moved, "cleanup": cleanup, "rollover_date": today_iso}
+
+
+def sync_special_watchlist_groups(conn: sqlite3.Connection, ref_date: str) -> Dict[str, int]:
+    """Keep pinned `⚡ Special` and `🛡️ SSP` watchlist groups synchronized for instant chart flipping & radar monitoring."""
+    from backend.core.automation import _upsert_auto_group
+
+    cfg = get_special_config(conn)
+    win = get_special_window_status(conn, cfg)
+
+    sp_items: List[Dict[str, Any]] = []
+    if win["effective_open"]:
+        for r in conn.execute(
+            """
+            SELECT ts_code, latest_special_date, trigger_close, trigger_body_pct, trigger_shrink_ratio, pattern_grade, meta_json
+            FROM special_pool_entries
+            WHERE pool_type = 'special' AND pattern_id = ? AND status = 'active'
+            ORDER BY pattern_score DESC
+            """,
+            (PATTERN_ID,),
+        ).fetchall():
+            meta = {}
+            try:
+                meta = json.loads(r["meta_json"] or "{}")
+            except Exception:
+                pass
+            sp_items.append(
+                {
+                    "ts_code": r["ts_code"],
+                    "added_date": r["latest_special_date"],
+                    "added_price": r["trigger_close"],
+                    "tag": f"{r['pattern_grade']}·星{r['trigger_body_pct']:.1f}%",
+                    "remark": f"缩量{round((r['trigger_shrink_ratio'] or 0)*100)}% {meta.get('pos_tag', '')} {meta.get('reason', '')}".strip(),
+                }
+            )
+
+    ssp_items: List[Dict[str, Any]] = []
+    for r in conn.execute(
+        """
+        SELECT ts_code, latest_special_date, last_zt_date, trigger_close, trigger_body_pct, trigger_shrink_ratio, hit_count, pattern_grade, status, meta_json
+        FROM special_pool_entries
+        WHERE pool_type = 'ssp' AND pattern_id = ? AND status IN ('active', 'breakout')
+        ORDER BY (status = 'breakout') DESC, latest_special_date DESC, pattern_score DESC
+        """,
+        (PATTERN_ID,),
+    ).fetchall():
+        meta = {}
+        try:
+            meta = json.loads(r["meta_json"] or "{}")
+        except Exception:
+            pass
+        tag = "🎉已涨停爆发" if r["status"] == "breakout" else (
+            f"连续{r['hit_count']}星" if (r["hit_count"] or 1) >= 2 else f"{r['latest_special_date'][5:]}入星"
+        )
+        ssp_items.append(
+            {
+                "ts_code": r["ts_code"],
+                "added_date": r["latest_special_date"],
+                "added_price": r["trigger_close"],
+                "tag": tag,
+                "remark": f"末涨停{r['last_zt_date'][5:]} · 缩{round((r['trigger_shrink_ratio'] or 0)*100)}% · {meta.get('reason', '')}".strip(),
+            }
+        )
+
+    sp_cnt = _upsert_auto_group(
+        conn,
+        name="⚡ Special (尾盘缩量星)",
+        group_type="special_live",
+        color="#F59E0B",
+        ref_date=win["active_date"],
+        sort_order=1,
+        items=sp_items,
+        meta={
+            "pool": "special",
+            "special_open": win["effective_open"],
+            "phase_label": win["phase_label"],
+            "desc": "每日14:00开放：10日内涨停+爆量后缩量趋势+实体<1%十字星",
+        },
+    )
+    ssp_cnt = _upsert_auto_group(
+        conn,
+        name="🛡️ SSP (十字星追踪池)",
+        group_type="special_ssp",
+        color="#06B6D4",
+        ref_date=ref_date,
+        sort_order=2,
+        items=ssp_items,
+        meta={
+            "pool": "ssp",
+            "desc": "早盘自动承接昨日Special标的，超10交易日无新涨停或破位自动淘汰",
+        },
+    )
+    return {"special": sp_cnt, "ssp": ssp_cnt}
+
+
+def _bootstrap_initial_pools_if_empty(conn: sqlite3.Connection, cfg: Dict[str, Any], win: Dict[str, Any]) -> None:
+    """On first ever launch, seed SSP from prior 3 trading days + Special from active_date so UI is immediately rich."""
+    seeded = conn.execute("SELECT value FROM app_settings WHERE key = ?", (SEEDED_SETTING_KEY,)).fetchone()
+    if seeded and seeded["value"] == "1":
+        return
+
+    existing_cnt = conn.execute("SELECT COUNT(*) FROM special_pool_entries").fetchone()[0]
+    if existing_cnt > 0:
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?, '1', CURRENT_TIMESTAMP)",
+            (SEEDED_SETTING_KEY,),
+        )
+        return
+
+    active_d = win["active_date"]
+    recent_dates = _get_trading_dates_up_to(conn, active_d, limit=4)
+    # Seed SSP with prior 3 trading days' historical matches (then clean expired/broken-down)
+    prior_dates = [d for d in recent_dates if d < active_d][-3:]
+    for pd in prior_dates:
+        scan = scan_special_candidates(conn, pd, cfg, use_live_quotes=False)
+        for m in scan["matches"]:
+            meta_payload = {
+                "doji_shape": m["doji_shape"],
+                "pos_tag": m["pos_tag"],
+                "hold_zt_open": m["hold_zt_open"],
+                "dist_zt_open_pct": m["dist_zt_open_pct"],
+                "days_since_zt": m["days_since_zt"],
+                "days_after_peak": m["days_after_peak"],
+                "zt_count_10d": m["zt_count_10d"],
+                "max_lb_10d": m["max_lb_10d"],
+                "bounce_days": m["bounce_days"],
+                "amp_pct": m["amp_pct"],
+                "upper_shadow_pct": m["upper_shadow_pct"],
+                "lower_shadow_pct": m["lower_shadow_pct"],
+                "today_vol_raw": m["today_vol_raw"],
+                "today_vol_eff": m["today_vol_eff"],
+                "is_projected_vol": False,
+                "raw_shrink_pct": m["raw_shrink_pct"],
+                "amount_yi": m["amount_yi"],
+                "reason": m["reason"],
+                "concepts": m["concepts"],
+                "vol_sparkline": m["vol_sparkline"],
+                "circ_mv": m["circ_mv"],
+                "ma5": m["ma5"],
+                "ma10": m["ma10"],
+            }
+            conn.execute(
+                """
+                INSERT INTO special_pool_entries (
+                    pool_type, pattern_id, ts_code, name, industry, board_type,
+                    first_special_date, latest_special_date, entered_ssp_date,
+                    last_zt_date, peak_vol_date, trigger_close, trigger_low,
+                    trigger_pct_chg, trigger_body_pct, trigger_shrink_ratio,
+                    hit_count, pattern_grade, pattern_score, status, meta_json, updated_at
+                ) VALUES (
+                    'ssp', ?, ?, ?, ?, ?,
+                    ?, ?, ?,
+                    ?, ?, ?, ?,
+                    ?, ?, ?,
+                    1, ?, ?, 'active', ?, CURRENT_TIMESTAMP
+                )
+                ON CONFLICT(pool_type, pattern_id, ts_code) DO UPDATE SET
+                    latest_special_date = excluded.latest_special_date,
+                    last_zt_date = excluded.last_zt_date,
+                    trigger_close = excluded.trigger_close,
+                    trigger_low = excluded.trigger_low,
+                    trigger_body_pct = excluded.trigger_body_pct,
+                    trigger_shrink_ratio = excluded.trigger_shrink_ratio,
+                    hit_count = special_pool_entries.hit_count + 1,
+                    pattern_grade = excluded.pattern_grade,
+                    pattern_score = excluded.pattern_score,
+                    meta_json = excluded.meta_json,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (
+                    PATTERN_ID,
+                    m["ts_code"],
+                    m["name"],
+                    m["industry"],
+                    m["board_type"],
+                    pd,
+                    pd,
+                    active_d,
+                    m["last_zt_date"],
+                    m["peak_vol_date"],
+                    m["close"],
+                    m["low"],
+                    m["pct_chg"],
+                    m["body_pct"],
+                    m["shrink_ratio"],
+                    m["pattern_grade"],
+                    m["pattern_score"],
+                    json.dumps(meta_payload, ensure_ascii=False),
+                ),
+            )
+    clean_ssp_pool(conn, active_d, cfg)
+
+    # Seed Special if currently open (post-close / overnight / live >= 14:00)
+    if win["effective_open"]:
+        sp_scan = scan_special_candidates(conn, active_d, cfg, use_live_quotes=win["is_live_scan"])
+        persist_special_scan(conn, sp_scan, is_live_session=win["is_live_scan"])
+
+    conn.execute(
+        "INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?, '1', CURRENT_TIMESTAMP)",
+        (SEEDED_SETTING_KEY,),
+    )
+    sync_special_watchlist_groups(conn, active_d)
+
+
+def get_special_dashboard_state(
+    conn: sqlite3.Connection,
+    trade_date: Optional[str] = None,
+    force_scan: bool = False,
+) -> Dict[str, Any]:
+    """
+    Main unified API payload for the Special & SSP Pattern Hunter page:
+      - Ensures morning rollover happened if trading day >= 09:15
+      - Bootstraps historical SSP/Special on first launch
+      - Runs live or cached scan for Special when open (or historical preview if `trade_date` < active_date)
+      - Overlays live Tencent quotes on SSP during trading hours so morning breakouts highlight immediately!
+    """
+    cfg = get_special_config(conn)
+    win = get_special_window_status(conn, cfg)
+    _bootstrap_initial_pools_if_empty(conn, cfg, win)
+
+    # Ensure morning rollover happened once >= 09:15 on a trading day
+    if win["is_trading_day"] and datetime.datetime.now().strftime("%H:%M") >= win["rollover_time"]:
+        rollover_special_to_ssp(conn, win["today"], cfg, force=False)
+
+    # Historical replay mode when user selects an older date in Time Machine
+    is_historical_view = bool(trade_date and trade_date < win["active_date"])
+    target_date = trade_date if is_historical_view else win["active_date"]
+
+    scan_meta = {"candidate_count": 0, "elapsed_ms": 0.0, "vol_progress_ratio": win["vol_progress_ratio"]}
+    special_items: List[Dict[str, Any]] = []
+    detached_items: List[Dict[str, Any]] = []
+
+    if is_historical_view:
+        # Pure historical scan on `target_date` (does NOT overwrite live Special table!)
+        scan = scan_special_candidates(conn, target_date, cfg, use_live_quotes=False)
+        scan_meta["candidate_count"] = scan["candidate_count"]
+        scan_meta["elapsed_ms"] = scan["elapsed_ms"]
+        special_items = scan["matches"]
+    else:
+        # Live / current active_date mode
+        if win["effective_open"]:
+            need_scan = force_scan or win["is_live_scan"]
+            if not need_scan:
+                cur_cnt = conn.execute(
+                    "SELECT COUNT(*) FROM special_pool_entries WHERE pool_type='special' AND pattern_id=? AND latest_special_date=?",
+                    (PATTERN_ID, target_date),
+                ).fetchone()[0]
+                if cur_cnt == 0:
+                    need_scan = True
+            if need_scan:
+                # Use live Tencent quotes when in live session OR today has no archived daily_bars yet
+                bar_cnt = conn.execute("SELECT COUNT(*) FROM daily_bars WHERE trade_date=?", (target_date,)).fetchone()[0]
+                use_live = win["is_live_scan"] or (target_date == win["today"] and bar_cnt < 3000)
+                scan = scan_special_candidates(conn, target_date, cfg, use_live_quotes=use_live)
+                scan_meta["candidate_count"] = scan["candidate_count"]
+                scan_meta["elapsed_ms"] = scan["elapsed_ms"]
+                scan_meta["vol_progress_ratio"] = scan["vol_progress_ratio"]
+                persist_special_scan(conn, scan, is_live_session=win["is_live_scan"])
+                sync_special_watchlist_groups(conn, target_date)
+
+            # Read persisted Special entries (active + detached)
+            for r in conn.execute(
+                """
+                SELECT * FROM special_pool_entries
+                WHERE pool_type = 'special' AND pattern_id = ? AND latest_special_date = ?
+                  AND status IN ('active', 'detached_up', 'detached_down')
+                ORDER BY pattern_score DESC, trigger_body_pct ASC
+                """,
+                (PATTERN_ID, target_date),
+            ).fetchall():
+                meta = {}
+                try:
+                    meta = json.loads(r["meta_json"] or "{}")
+                except Exception:
+                    pass
+                entry = {
+                    "id": r["id"],
+                    "ts_code": r["ts_code"],
+                    "name": r["name"],
+                    "industry": r["industry"],
+                    "board_type": r["board_type"],
+                    "trade_date": r["latest_special_date"],
+                    "last_zt_date": r["last_zt_date"],
+                    "peak_vol_date": r["peak_vol_date"],
+                    "close": r["trigger_close"],
+                    "low": r["trigger_low"],
+                    "pct_chg": r["trigger_pct_chg"],
+                    "body_pct": r["trigger_body_pct"],
+                    "shrink_ratio": r["trigger_shrink_ratio"],
+                    "shrink_pct": round((r["trigger_shrink_ratio"] or 0.0) * 100.0, 1),
+                    "pattern_grade": r["pattern_grade"],
+                    "pattern_score": r["pattern_score"],
+                    "status": r["status"],
+                    "detach_reason": r["remove_reason"],
+                    **meta,
+                }
+                if r["status"] == "active":
+                    special_items.append(entry)
+                else:
+                    detached_items.append(entry)
+
+    # Load active + breakout SSP pool & enrich with live/latest quotes + remaining trading days!
+    ssp_rows = conn.execute(
+        """
+        SELECT * FROM special_pool_entries
+        WHERE pool_type = 'ssp' AND pattern_id = ? AND status IN ('active', 'breakout')
+        ORDER BY (status = 'breakout') DESC, latest_special_date DESC, pattern_score DESC
+        """,
+        (PATTERN_ID,),
+    ).fetchall()
+
+    ssp_codes = [r["ts_code"] for r in ssp_rows]
+    ssp_quote_map: Dict[str, Dict[str, Any]] = {}
+    ssp_bar_map: Dict[str, Dict[str, Any]] = {}
+    if ssp_codes:
+        ph = ",".join("?" for _ in ssp_codes)
+        ref_bar_d = win["active_date"]
+        for b in conn.execute(
+            f"SELECT ts_code, close, pct_chg, vol, amount FROM daily_bars WHERE trade_date = ? AND ts_code IN ({ph})",
+            [ref_bar_d, *ssp_codes],
+        ).fetchall():
+            ssp_bar_map[b["ts_code"]] = dict(b)
+        if win["is_live_session"]:
+            snap_ssp = fetch_tencent_batch(ssp_codes)
+            ssp_quote_map = {q["ts_code"]: q for q in snap_ssp.get("quotes") or []}
+
+    max_zt_days = int(cfg["ssp_expire_zt_days"])
+    ssp_items: List[Dict[str, Any]] = []
+    for r in ssp_rows:
+        code = r["ts_code"]
+        meta = {}
+        try:
+            meta = json.loads(r["meta_json"] or "{}")
+        except Exception:
+            pass
+        lq = ssp_quote_map.get(code)
+        lb = ssp_bar_map.get(code)
+        curr_price = (lq["price"] if (lq and lq.get("price")) else None) or (lb["close"] if lb else r["trigger_close"])
+        curr_pct = (lq["pct_chg"] if lq else None)
+        if curr_pct is None and lb:
+            curr_pct = lb["pct_chg"]
+        curr_amt_yi = (
+            round((lq.get("amount_wan") or 0.0) / 1e4, 2)
+            if lq
+            else (round(float(lb["amount"] or 0.0) / 1e8, 2) if lb else meta.get("amount_yi"))
+        )
+        vol_ratio = lq.get("volume_ratio") if lq else None
+        is_live_surge = bool(
+            (lq and lq.get("is_limit_up"))
+            or (curr_pct is not None and curr_pct >= 3.0 and (vol_ratio is None or vol_ratio >= 1.4))
+        )
+        gain_since = (
+            round((curr_price / r["trigger_close"] - 1.0) * 100.0, 2)
+            if (curr_price and r["trigger_close"] and r["trigger_close"] > 0)
+            else None
+        )
+        days_since_zt = _count_trading_days_between(conn, r["last_zt_date"], win["active_date"])
+        days_remaining = max(0, max_zt_days - days_since_zt)
+        days_tracked = _count_trading_days_between(conn, r["latest_special_date"], win["active_date"])
+
+        ssp_items.append(
+            {
+                "id": r["id"],
+                "ts_code": code,
+                "name": r["name"],
+                "industry": r["industry"],
+                "board_type": r["board_type"],
+                "first_special_date": r["first_special_date"],
+                "latest_special_date": r["latest_special_date"],
+                "entered_ssp_date": r["entered_ssp_date"],
+                "last_zt_date": r["last_zt_date"],
+                "peak_vol_date": r["peak_vol_date"],
+                "trigger_close": r["trigger_close"],
+                "trigger_low": r["trigger_low"],
+                "body_pct": r["trigger_body_pct"],
+                "shrink_pct": round((r["trigger_shrink_ratio"] or 0.0) * 100.0, 1),
+                "hit_count": r["hit_count"],
+                "pattern_grade": r["pattern_grade"],
+                "pattern_score": r["pattern_score"],
+                "status": r["status"],
+                "current_price": round(float(curr_price), 2) if curr_price is not None else None,
+                "current_pct_chg": round(float(curr_pct), 2) if curr_pct is not None else None,
+                "current_amount_yi": curr_amt_yi,
+                "volume_ratio": vol_ratio,
+                "is_live_surge": is_live_surge,
+                "is_live_zt": bool(lq and lq.get("is_limit_up")),
+                "gain_since_trigger": gain_since,
+                "days_since_zt": days_since_zt,
+                "days_remaining": days_remaining,
+                "days_tracked": days_tracked,
+                **meta,
+            }
+        )
+
+    # Sort SSP: live surging/breakout first -> highest gain -> newest special date
+    ssp_items.sort(
+        key=lambda x: (
+            0 if x["is_live_surge"] else (1 if x["status"] == "breakout" else 2),
+            -(x["current_pct_chg"] if x["current_pct_chg"] is not None else -99.0),
+            -(int(x["latest_special_date"].replace("-", "")) if x["latest_special_date"] else 0),
+        )
+    )
+
+    # Recent audit log
+    audit_rows = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT * FROM special_pool_audit_log ORDER BY id DESC LIMIT 60"
+        ).fetchall()
+    ]
+
+    return {
+        "window": win,
+        "config": cfg,
+        "is_historical_view": is_historical_view,
+        "view_date": target_date,
+        "scan_meta": scan_meta,
+        "summary": {
+            "special_count": len(special_items),
+            "special_s_grade": sum(1 for x in special_items if x.get("pattern_grade") == "S"),
+            "detached_count": len(detached_items),
+            "ssp_count": len(ssp_items),
+            "ssp_surge_count": sum(1 for x in ssp_items if x["is_live_surge"]),
+            "ssp_breakout_count": sum(1 for x in ssp_items if x["status"] == "breakout"),
+        },
+        "special_items": special_items,
+        "detached_items": detached_items,
+        "ssp_items": ssp_items,
+        "audit_log": audit_rows,
+    }
+
+
+def backtest_special_pattern(
+    conn: sqlite3.Connection,
+    end_date: Optional[str] = None,
+    days: int = 20,
+    cfg: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Quick multi-day forward return verification of the Special Shrinking-Doji pattern over recent N trading days."""
+    t0 = time.time()
+    c = cfg or get_special_config(conn)
+    ed = end_date
+    if not ed:
+        r = conn.execute("SELECT MAX(trade_date) FROM daily_bars").fetchone()
+        ed = r[0] if (r and r[0]) else datetime.date.today().isoformat()
+
+    all_dates = _get_trading_dates_up_to(conn, ed, limit=days + 4)
+    if len(all_dates) < 5:
+        return {"days": 0, "total_signals": 0, "metrics": {}, "samples": []}
+
+    # Exclude last 1 date so next-1d forward return is measurable
+    eval_dates = all_dates[:-1][-days:]
+    date_to_idx = {d: i for i, d in enumerate(all_dates)}
+
+    samples: List[Dict[str, Any]] = []
+    for d in eval_dates:
+        scan = scan_special_candidates(conn, d, c, use_live_quotes=False)
+        idx = date_to_idx[d]
+        fwd_dates = all_dates[idx + 1 : idx + 4]
+        if not fwd_dates or not scan["matches"]:
+            continue
+        codes = [m["ts_code"] for m in scan["matches"]]
+        c_ph = ",".join("?" for _ in codes)
+        f_ph = ",".join("?" for _ in fwd_dates)
+        fwd_bars: Dict[str, List[Dict[str, Any]]] = {}
+        for b in conn.execute(
+            f"SELECT ts_code, trade_date, high, close, pct_chg FROM daily_bars WHERE trade_date IN ({f_ph}) AND ts_code IN ({c_ph}) ORDER BY trade_date ASC",
+            [*fwd_dates, *codes],
+        ).fetchall():
+            fwd_bars.setdefault(b["ts_code"], []).append(dict(b))
+        fwd_zt: Set[Tuple[str, str]] = {
+            (r[0], r[1])
+            for r in conn.execute(
+                f"SELECT ts_code, trade_date FROM limit_up_records WHERE trade_date IN ({f_ph}) AND ts_code IN ({c_ph})",
+                [*fwd_dates, *codes],
+            ).fetchall()
+        }
+
+        for m in scan["matches"]:
+            code = m["ts_code"]
+            fb = fwd_bars.get(code) or []
+            entry_p = m["close"]
+            if not fb or not entry_p or entry_p <= 0:
+                continue
+            d1 = fb[0]
+            ret_1d_close = round((d1["close"] / entry_p - 1.0) * 100.0, 2)
+            ret_1d_high = round((d1["high"] / entry_p - 1.0) * 100.0, 2)
+            max_h_3d = max(float(x["high"]) for x in fb)
+            ret_3d_max = round((max_h_3d / entry_p - 1.0) * 100.0, 2)
+            hit_zt_3d = any((code, x["trade_date"]) in fwd_zt for x in fb)
+            samples.append(
+                {
+                    "trade_date": d,
+                    "ts_code": code,
+                    "name": m["name"],
+                    "pattern_grade": m["pattern_grade"],
+                    "pattern_score": m["pattern_score"],
+                    "body_pct": m["body_pct"],
+                    "shrink_pct": m["shrink_pct"],
+                    "pos_tag": m["pos_tag"],
+                    "doji_shape": m["doji_shape"],
+                    "entry_price": entry_p,
+                    "ret_1d_close": ret_1d_close,
+                    "ret_1d_high": ret_1d_high,
+                    "ret_3d_max": ret_3d_max,
+                    "hit_zt_3d": hit_zt_3d,
+                }
+            )
+
+    def _agg(arr: List[Dict[str, Any]]) -> Dict[str, Any]:
+        if not arr:
+            return {"count": 0, "win_1d_pct": 0.0, "avg_1d_close": 0.0, "avg_1d_high": 0.0, "avg_3d_max": 0.0, "zt_3d_rate": 0.0}
+        n = len(arr)
+        return {
+            "count": n,
+            "win_1d_pct": round(sum(1 for x in arr if x["ret_1d_close"] > 0) / n * 100.0, 1),
+            "avg_1d_close": round(sum(x["ret_1d_close"] for x in arr) / n, 2),
+            "avg_1d_high": round(sum(x["ret_1d_high"] for x in arr) / n, 2),
+            "avg_3d_max": round(sum(x["ret_3d_max"] for x in arr) / n, 2),
+            "zt_3d_rate": round(sum(1 for x in arr if x["hit_zt_3d"]) / n * 100.0, 1),
+        }
+
+    s_only = [x for x in samples if x["pattern_grade"] == "S"]
+    hold_only = [x for x in samples if x["pos_tag"] == "守起涨位"]
+    samples.sort(key=lambda x: (-int(x["trade_date"].replace("-", "")), -x["ret_3d_max"]))
+
+    return {
+        "start_date": eval_dates[0],
+        "end_date": eval_dates[-1],
+        "days": len(eval_dates),
+        "total_signals": len(samples),
+        "elapsed_ms": round((time.time() - t0) * 1000, 1),
+        "metrics": {
+            "all": _agg(samples),
+            "s_grade": _agg(s_only),
+            "hold_zt_open": _agg(hold_only),
+        },
+        "samples": samples[:80],
+    }

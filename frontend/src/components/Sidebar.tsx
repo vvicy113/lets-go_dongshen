@@ -9,6 +9,7 @@ import {
   FlaskConical,
   NotebookPen,
   Radio,
+  Sparkles,
   Star,
 } from 'lucide-react';
 
@@ -19,6 +20,7 @@ export type NavTab =
   | 'watchlist'
   | 'ledger'
   | 'lhb'
+  | 'special'
   | 'radar'
   | 'ai'
   | 'backtest'
@@ -27,6 +29,7 @@ export type NavTab =
 interface SidebarProps {
   activeTab: NavTab;
   onChangeTab: (tab: NavTab) => void;
+  specialBadge?: { text: string; open: boolean } | null;
 }
 
 const GROUPS: Array<{
@@ -52,6 +55,7 @@ const GROUPS: Array<{
   {
     title: '作战与回测 · V2+',
     items: [
+      { id: 'special', label: '形态猎手', icon: Sparkles },
       { id: 'radar', label: '盘中雷达', icon: Radio, badge: 'LIVE' },
       { id: 'ai', label: 'AI 助手', icon: Bot },
       { id: 'backtest', label: '回测演练', icon: FlaskConical },
@@ -60,7 +64,7 @@ const GROUPS: Array<{
   },
 ];
 
-export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onChangeTab }) => {
+export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onChangeTab, specialBadge }) => {
   return (
     <aside className="w-16 lg:w-44 2xl:w-52 shrink-0 border-r border-terminal-border bg-terminal-surface flex flex-col justify-between py-2.5 px-2 select-none overflow-y-auto">
       <div className="space-y-3">
@@ -87,11 +91,21 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onChangeTab }) => {
                     <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-red-400' : ''}`} />
                     <span className="hidden lg:inline truncate">{item.label}</span>
                   </span>
-                  {item.badge && (
+                  {item.id === 'special' && specialBadge ? (
+                    <span
+                      className={`hidden lg:inline text-[9px] px-1 py-0.5 rounded border font-mono shrink-0 ${
+                        specialBadge.open
+                          ? 'bg-amber-500/20 text-amber-200 border-amber-500/45'
+                          : 'bg-slate-800 text-slate-400 border-slate-600'
+                      }`}
+                    >
+                      {specialBadge.text}
+                    </span>
+                  ) : item.badge ? (
                     <span className="hidden lg:inline text-[9px] px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 font-mono">
                       {item.badge}
                     </span>
-                  )}
+                  ) : null}
                 </button>
               );
             })}

@@ -17,6 +17,10 @@ import type {
   MinuteBarsResponse,
   SearchStockItem,
   SentimentPoint,
+  SpecialBacktestResponse,
+  SpecialDashboardState,
+  SpecialPatternConfig,
+  SpecialWindowStatus,
   StockChartBundle,
   StockDragonTigerItem,
   ThemeStrengthResponse,
@@ -409,6 +413,37 @@ export const api = {
     sendJson<any>('/api/backtest/run', 'POST', payload),
   getBacktestRuns: () => getJson<{ items: Array<any> }>('/api/backtest/runs'),
   getBacktestRunDetail: (runId: string) => getJson<any>(`/api/backtest/runs/${encodeURIComponent(runId)}`),
+
+  // === Pattern Hunter: Special & SSP ===
+  getSpecialState: (tradeDate?: string, forceScan = false) => {
+    const params = new URLSearchParams();
+    if (tradeDate) params.set('trade_date', tradeDate);
+    if (forceScan) params.set('force_scan', 'true');
+    const qs = params.toString();
+    return getJson<SpecialDashboardState>(`/api/special/state${qs ? `?${qs}` : ''}`);
+  },
+  getSpecialWindow: () => getJson<SpecialWindowStatus>('/api/special/window'),
+  triggerSpecialScan: (tradeDate?: string) =>
+    sendJson<SpecialDashboardState>(
+      `/api/special/scan${tradeDate ? `?trade_date=${encodeURIComponent(tradeDate)}` : ''}`,
+      'POST',
+    ),
+  saveSpecialConfig: (payload: Partial<SpecialPatternConfig>) =>
+    sendJson<{ ok: boolean; config: SpecialPatternConfig; state: SpecialDashboardState }>(
+      '/api/special/config',
+      'POST',
+      payload,
+    ),
+  triggerSpecialRollover: (force = false) =>
+    sendJson<any>(`/api/special/rollover?force=${force}`, 'POST'),
+  triggerSspClean: () => sendJson<any>('/api/special/ssp/clean', 'POST'),
+  specialItemAction: (action: 'move_to_ssp' | 'mute_special' | 'remove_ssp', tsCode: string) =>
+    sendJson<{ ok: boolean }>('/api/special/action', 'POST', { action, ts_code: tsCode }),
+  getSpecialBacktest: (endDate?: string, days = 20) => {
+    const params = new URLSearchParams({ days: String(days) });
+    if (endDate) params.set('end_date', endDate);
+    return getJson<SpecialBacktestResponse>(`/api/special/backtest?${params.toString()}`);
+  },
   getPaperSummary: (currentDate = '') =>
     getJson<any>(`/api/execution/paper/summary?current_date=${encodeURIComponent(currentDate)}`),
   placePaperOrder: (payload: Record<string, unknown>) => sendJson<any>('/api/execution/paper/order', 'POST', payload),

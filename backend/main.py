@@ -19,6 +19,7 @@ from backend.routers import (
     radar,
     review,
     screener,
+    special,
     system,
     watchlist,
 )
@@ -65,6 +66,7 @@ app.include_router(lhb.router)
 app.include_router(radar.router)
 app.include_router(ai.router)
 app.include_router(backtest.router)
+app.include_router(special.router)
 app.include_router(execution.router)
 app.include_router(system.router)
 

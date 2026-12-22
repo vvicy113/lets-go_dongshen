@@ -573,6 +573,52 @@ CREATE TABLE IF NOT EXISTS app_settings (
     value TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- ========================
+-- G. 形态猎手域 (Special 尾盘缩量十字星 & SSP 追踪淘汰池)
+-- ========================
+CREATE TABLE IF NOT EXISTS special_pool_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pool_type TEXT NOT NULL,           -- 'special' | 'ssp'
+    pattern_id TEXT NOT NULL DEFAULT 'zt_shrink_doji',
+    ts_code TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    industry TEXT NOT NULL DEFAULT '',
+    board_type TEXT NOT NULL DEFAULT 'main',
+    first_special_date TEXT NOT NULL,
+    latest_special_date TEXT NOT NULL,
+    entered_ssp_date TEXT NOT NULL DEFAULT '',
+    last_zt_date TEXT NOT NULL,
+    peak_vol_date TEXT NOT NULL DEFAULT '',
+    trigger_close REAL,
+    trigger_low REAL,
+    trigger_pct_chg REAL,
+    trigger_body_pct REAL,
+    trigger_shrink_ratio REAL,
+    hit_count INTEGER NOT NULL DEFAULT 1,
+    pattern_grade TEXT NOT NULL DEFAULT 'A',
+    pattern_score REAL NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active',  -- 'active' | 'detached_up' | 'detached_down' | 'breakout' | 'removed' | 'muted'
+    removed_date TEXT NOT NULL DEFAULT '',
+    remove_reason TEXT NOT NULL DEFAULT '',
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(pool_type, pattern_id, ts_code)
+);
+CREATE INDEX IF NOT EXISTS idx_special_pool_type_status ON special_pool_entries(pool_type, status);
+
+CREATE TABLE IF NOT EXISTS special_pool_audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_date TEXT NOT NULL,
+    event_time TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL,              -- 'enter_special' | 'move_to_ssp' | 'remove_expired' | 'remove_breakdown' | 'breakout_zt' | 'manual_remove' | 'manual_move'
+    ts_code TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_special_audit_date ON special_pool_audit_log(event_date DESC, id DESC);
 """
 
 DEFAULT_WATCHLIST_GROUPS = [

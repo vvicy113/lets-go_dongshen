@@ -901,3 +901,195 @@ export interface QueueItem {
   pct_chg?: number | null;
   subtext?: string;
 }
+
+export interface SpecialVolumeBar {
+  date: string;
+  vol: number;
+  ratio: number;
+  is_peak: boolean;
+  is_bounce: boolean;
+  is_today: boolean;
+  is_up: boolean;
+}
+
+export interface SpecialPatternConfig {
+  zt_lookback_days: number;
+  max_body_pct: number;
+  min_amp_pct: number;
+  max_shrink_ratio: number;
+  max_bounce_days: number;
+  max_bounce_ratio: number;
+  max_bounce_vs_peak: number;
+  min_days_after_peak: number;
+  use_projected_vol_intraday: boolean;
+  exclude_st: boolean;
+  open_time: string;
+  close_rollover_time: string;
+  ssp_expire_zt_days: number;
+  ssp_remove_on_breakdown: boolean;
+  ssp_breakdown_pct: number;
+  allow_early_preview: boolean;
+}
+
+export interface SpecialWindowStatus {
+  today: string;
+  now_time: string;
+  is_trading_day: boolean;
+  market_phase: string;
+  is_live_session: boolean;
+  phase: 'morning_locked' | 'live_open' | 'post_close_frozen' | 'overnight_review' | string;
+  phase_label: string;
+  special_open: boolean;
+  effective_open: boolean;
+  is_live_scan: boolean;
+  active_date: string;
+  open_time: string;
+  rollover_time: string;
+  seconds_to_open: number;
+  vol_progress_ratio: number;
+  special_count?: number;
+  ssp_count?: number;
+}
+
+export interface SpecialPatternItem {
+  id?: number;
+  ts_code: string;
+  name: string;
+  industry: string;
+  board_type: string;
+  circ_mv?: number | null;
+  reason?: string;
+  concepts?: string[];
+  trade_date: string;
+  last_zt_date: string;
+  days_since_zt?: number;
+  zt_count_10d?: number;
+  max_lb_10d?: number;
+  peak_vol_date: string;
+  days_after_peak?: number;
+  today_vol_raw?: number;
+  today_vol_eff?: number;
+  is_projected_vol?: boolean;
+  shrink_ratio: number;
+  shrink_pct: number;
+  raw_shrink_pct?: number;
+  bounce_days?: number;
+  close: number;
+  low?: number;
+  pct_chg: number;
+  amount_yi?: number;
+  body_pct: number;
+  amp_pct?: number;
+  upper_shadow_pct?: number;
+  lower_shadow_pct?: number;
+  doji_shape?: string;
+  hold_zt_open?: boolean;
+  dist_zt_open_pct?: number | null;
+  pos_tag?: string;
+  ma5?: number | null;
+  ma10?: number | null;
+  pattern_score: number;
+  pattern_grade: 'S' | 'A' | 'B' | string;
+  vol_sparkline?: SpecialVolumeBar[];
+  status?: string;
+  detach_reason?: string;
+}
+
+export interface SspTrackItem {
+  id: number;
+  ts_code: string;
+  name: string;
+  industry: string;
+  board_type: string;
+  first_special_date: string;
+  latest_special_date: string;
+  entered_ssp_date: string;
+  last_zt_date: string;
+  peak_vol_date: string;
+  trigger_close: number;
+  trigger_low: number;
+  body_pct: number;
+  shrink_pct: number;
+  hit_count: number;
+  pattern_grade: string;
+  pattern_score: number;
+  status: 'active' | 'breakout' | 'removed' | string;
+  current_price: number | null;
+  current_pct_chg: number | null;
+  current_amount_yi?: number | null;
+  volume_ratio?: number | null;
+  is_live_surge: boolean;
+  is_live_zt: boolean;
+  gain_since_trigger: number | null;
+  days_since_zt: number;
+  days_remaining: number;
+  days_tracked: number;
+  doji_shape?: string;
+  pos_tag?: string;
+  reason?: string;
+  concepts?: string[];
+  vol_sparkline?: SpecialVolumeBar[];
+}
+
+export interface SpecialAuditLogItem {
+  id: number;
+  event_date: string;
+  event_time: string;
+  action: string;
+  ts_code: string;
+  name: string;
+  reason: string;
+}
+
+export interface SpecialDashboardState {
+  window: SpecialWindowStatus;
+  config: SpecialPatternConfig;
+  is_historical_view: boolean;
+  view_date: string;
+  scan_meta: {
+    candidate_count: number;
+    elapsed_ms: number;
+    vol_progress_ratio: number;
+  };
+  summary: {
+    special_count: number;
+    special_s_grade: number;
+    detached_count: number;
+    ssp_count: number;
+    ssp_surge_count: number;
+    ssp_breakout_count: number;
+  };
+  special_items: SpecialPatternItem[];
+  detached_items: SpecialPatternItem[];
+  ssp_items: SspTrackItem[];
+  audit_log: SpecialAuditLogItem[];
+}
+
+export interface SpecialBacktestResponse {
+  start_date: string;
+  end_date: string;
+  days: number;
+  total_signals: number;
+  elapsed_ms: number;
+  metrics: {
+    all: { count: number; win_1d_pct: number; avg_1d_close: number; avg_1d_high: number; avg_3d_max: number; zt_3d_rate: number };
+    s_grade: { count: number; win_1d_pct: number; avg_1d_close: number; avg_1d_high: number; avg_3d_max: number; zt_3d_rate: number };
+    hold_zt_open: { count: number; win_1d_pct: number; avg_1d_close: number; avg_1d_high: number; avg_3d_max: number; zt_3d_rate: number };
+  };
+  samples: Array<{
+    trade_date: string;
+    ts_code: string;
+    name: string;
+    pattern_grade: string;
+    pattern_score: number;
+    body_pct: number;
+    shrink_pct: number;
+    pos_tag: string;
+    doji_shape: string;
+    entry_price: number;
+    ret_1d_close: number;
+    ret_1d_high: number;
+    ret_3d_max: number;
+    hit_zt_3d: boolean;
+  }>;
+}

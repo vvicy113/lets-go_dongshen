@@ -15,6 +15,7 @@ import { QuickChartDrawer } from './components/QuickChartDrawer';
 import { SentimentCycleChart } from './components/SentimentCycleChart';
 import { SentimentKpiStrip } from './components/SentimentKpiStrip';
 import { Sidebar, type NavTab } from './components/Sidebar';
+import { SpecialPatternPage } from './components/SpecialPatternPage';
 import { ThemeStrengthPanel } from './components/ThemeStrengthPanel';
 import { TopBar } from './components/TopBar';
 import { WatchlistScreenerPage } from './components/WatchlistScreenerPage';
@@ -80,6 +81,7 @@ export default function App() {
   });
   const [watchlistFocusGroupId, setWatchlistFocusGroupId] = useState<number | null>(null);
   const [watchlistRefreshKey, setWatchlistRefreshKey] = useState<number>(0);
+  const [specialBadge, setSpecialBadge] = useState<{ text: string; open: boolean } | null>(null);
 
   // 27-inch responsive display scale controller
   const displayScale = useDisplayScale();
@@ -91,6 +93,7 @@ export default function App() {
     watchlist: '自选/选股',
     ledger: '交割归因',
     lhb: '游资龙虎榜',
+    special: '形态猎手',
     radar: '盘中雷达',
     ai: 'AI 助手',
     backtest: '回测演练',
@@ -160,12 +163,28 @@ export default function App() {
 
   useEffect(() => {
     loadDates();
-    // Periodically refresh market session state every 60s (e.g. crossing 09:15 / 15:02 / post-market archive)
+    const pullSpecialBadge = () => {
+      api
+        .getSpecialWindow()
+        .then((w) => {
+          if (!w.effective_open) {
+            setSpecialBadge({ text: '🔒14:00', open: false });
+          } else if (w.is_live_scan) {
+            setSpecialBadge({ text: `LIVE ${w.special_count ?? 0}`, open: true });
+          } else {
+            setSpecialBadge({ text: `${w.special_count ?? 0}星`, open: true });
+          }
+        })
+        .catch(() => {});
+    };
+    pullSpecialBadge();
+    // Periodically refresh market session & Special badge every 60s
     const timer = setInterval(() => {
       api
         .getDates()
         .then((meta) => setDatesMeta(meta))
         .catch(() => {});
+      pullSpecialBadge();
     }, 60000);
     return () => clearInterval(timer);
   }, [loadDates]);
@@ -433,6 +452,7 @@ export default function App() {
       <div className="flex-1 flex min-h-0 overflow-hidden">
         <Sidebar
           activeTab={activeTab}
+          specialBadge={specialBadge}
           onChangeTab={(tab) => {
             setDrawerStock(null);
             setActiveConcept(null);
@@ -580,6 +600,16 @@ export default function App() {
               tradeDate={tradeDate}
               onOpenStock={handleOpenInWorkbench}
               onOpenConcept={handleOpenConceptWithTrail}
+            />
+          )}
+
+          {activeTab === 'special' && (
+            <SpecialPatternPage
+              tradeDate={tradeDate}
+              onOpenStock={handleOpenInWorkbench}
+              onOpenConcept={handleOpenConceptWithTrail}
+              onSendToRadar={handleSendGroupToRadar}
+              onGroupsChanged={() => setWatchlistRefreshKey((k) => k + 1)}
             />
           )}
 

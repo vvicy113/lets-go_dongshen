@@ -21,7 +21,9 @@ class DailyAutoScheduler:
         self.last_runs: Dict[str, str] = {}
         self.last_results: Dict[str, str] = {}
         self.slots = [
+            {"id": "special_0915", "time": "09:15", "label": "09:15 Special 闭门迁移至 SSP & 淘汰清理"},
             {"id": "auction_0926", "time": "09:26", "label": "09:25 全A竞价异动快照"},
+            {"id": "special_1400", "time": "14:00", "label": "14:00 Special 尾盘缩量十字星自动开放扫描"},
             {"id": "fast_1505", "time": "15:05", "label": "15:05 东财秒级官方三池+龙虎榜落库"},
             {"id": "main_1536", "time": "15:36", "label": "15:35 盘后主归档 + 1min分时落盘"},
             {"id": "deep_1810", "time": "18:10", "label": "18:00 深度归档 (逻辑/资金/游资/65股扫雷)"},
@@ -61,6 +63,15 @@ class DailyAutoScheduler:
             return "09:26" <= hhmm <= "09:35"
 
         with db_session() as conn:
+            if slot_id == "special_0915" and hhmm >= "09:15":
+                r = conn.execute("SELECT value FROM app_settings WHERE key='special_last_rollover_date'").fetchone()
+                return not (r and r["value"] >= today_iso)
+            if slot_id == "special_1400" and hhmm >= "14:00":
+                cnt = conn.execute(
+                    "SELECT COUNT(*) FROM special_pool_entries WHERE pool_type='special' AND latest_special_date=?",
+                    (today_iso,),
+                ).fetchone()[0]
+                return cnt == 0
             if slot_id == "fast_1505" and hhmm >= "15:05":
                 zb = conn.execute("SELECT COUNT(*) FROM broken_board_records WHERE trade_date=?", (today_iso,)).fetchone()[0]
                 dt = conn.execute("SELECT COUNT(*) FROM limit_down_records WHERE trade_date=?", (today_iso,)).fetchone()[0]
@@ -87,6 +98,20 @@ class DailyAutoScheduler:
         from backend.ingestion.kpl_sync import sync_kpl_day
         from backend.ingestion.tushare_sync import DEFAULT_TUSHARE_URL, TushareClient
 
+        if slot_id == "special_0915":
+            from backend.core.pattern_special import rollover_special_to_ssp
+
+            with db_session() as conn:
+                res = rollover_special_to_ssp(conn, today_iso)
+                cl = res.get("cleanup") or {}
+                return f"迁入SSP {res.get('moved', 0)} · 过期剔除 {cl.get('expired', 0)} · 破位剔除 {cl.get('breakdown', 0)}"
+        if slot_id == "special_1400":
+            from backend.core.pattern_special import get_special_dashboard_state
+
+            with db_session() as conn:
+                st = get_special_dashboard_state(conn, force_scan=True)
+                s = st.get("summary") or {}
+                return f"Special 命中 {s.get('special_count', 0)} 只 (S级 {s.get('special_s_grade', 0)})"
         if slot_id == "auction_0926":
             with db_session() as conn:
                 res = fetch_tushare_auction_burst(conn, today_iso)
