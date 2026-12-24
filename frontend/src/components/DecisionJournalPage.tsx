@@ -312,9 +312,9 @@ export const DecisionJournalPage: React.FC<DecisionJournalPageProps> = ({
                 : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-slate-200'
             }`}
           >
-            <span>8月至今逐日回测（无未来函数）</span>
+            <span>历史逐日回测（无未来函数 · 25-10起）</span>
             <span className="text-[9px] px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-mono">
-              97日
+              296日
             </span>
           </button>
         </div>

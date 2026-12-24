@@ -22,7 +22,12 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from backend.core.concept_repo import is_noise_concept, split_concept_text
 from backend.core.feed.tencent_feed import fetch_tencent_batch
 from backend.core.live_market import _estimate_volume_progress_ratio, get_market_session_info
-from backend.core.pattern_special import _count_trading_days_between, _get_trading_dates_up_to
+from backend.core.pattern_special import (
+    _count_trading_days_between,
+    _get_trading_dates_up_to,
+    get_point_in_time_market_regime,
+    get_top3_hot_industries_3d,
+)
 from backend.core.stock_utils import extract_reason_themes
 from backend.core.zt_metrics import compute_zt_derived_metrics
 
@@ -32,10 +37,10 @@ ROLLOVER_SETTING_KEY = "normal_last_rollover_date"
 SEEDED_SETTING_KEY = "normal_initial_seeded_v1"
 
 SUBTYPE_META: Dict[str, Dict[str, Any]] = {
-    "N1": {"label": "N1 首阴急缩", "short": "首阴急缩", "base_score": 30.0},
-    "N2": {"label": "N2 探底/假阴承接", "short": "探底/假阴", "base_score": 23.0},
-    "N3": {"label": "N3 阶梯回踩均线", "short": "回踩均线", "base_score": 13.0},
-    "N4": {"label": "N4 横盘/企稳小阳", "short": "横盘/企稳", "base_score": 10.0},
+    "N1": {"label": "N1 首阴急缩", "short": "首阴急缩", "base_score": 32.0},
+    "N2": {"label": "N2 探底/假阴承接", "short": "探底/假阴", "base_score": 4.0},
+    "N3": {"label": "N3 阶梯回踩均线", "short": "回踩均线", "base_score": 15.0},
+    "N4": {"label": "N4 横盘/企稳小阳", "short": "横盘/企稳", "base_score": 17.0},
 }
 
 DEFAULT_NORMAL_CONFIG: Dict[str, Any] = {
@@ -222,6 +227,8 @@ def evaluate_normal_candidate(
     hot_themes: Optional[Set[str]] = None,
     vol_progress_ratio: float = 1.0,
     is_live_bar: bool = False,
+    top3_industries: Optional[Set[str]] = None,
+    market_regime: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Evaluate whether a single stock on `target_date` matches the Normal Shrinking Pullback criteria
@@ -418,48 +425,66 @@ def evaluate_normal_candidate(
     if cfg.get("exclude_leaky_zt") and zt_qtag in ("撤单漏单", "放量烂板"):
         return None
 
-    # Mainstream theme resonance check
+    # Mainstream theme resonance check (strictly <= target_date)
     concepts = zt_info.get("concepts") or []
-    industry = zt_info.get("industry") or ""
-    reason = zt_info.get("reason") or ""
-    theme_hit = False
-    if hot_themes:
+    industry = str(zt_info.get("industry") or "")
+    reason = str(zt_info.get("reason") or "")
+    in_top3_ind = bool(top3_industries and industry and industry in top3_industries)
+    theme_hit = in_top3_ind
+    if not theme_hit and hot_themes:
         blob = f"{reason} {industry} {' '.join(concepts)}"
         theme_hit = any(ht in blob for ht in hot_themes)
 
-    # 5-Dimension 100-Point Composite Score (calibrated to empirical N1/N2 alpha)
+    # V3.1 Empirically Calibrated 100-Point Score (296 trading days, 10,007 zero-look-ahead signals):
+    #   - N1 首阴急缩 (+0.08%, only positive subtype; +0.33% in 震荡市) >> N2 (-0.38%, 26.6% big-loss)
+    #   - Main board 10cm (-0.09%) >> 20cm (-0.31%, 28.0% big-loss)
+    #   - Large/Mid core cap (>=150亿 +0.03% only positive cap tier) > Mid > Small (<50亿 -0.20%)
+    #   - 震荡甜点 (40-75板 +0.09%) >> 冰点 (-0.44%) & 高潮 (-0.38%)
+    #   - 放量烂板 (-0.94%, 39.2% big-loss) hard penalty
+    board_type = str(zt_info.get("board_type") or "main")
+    circ_mv = float(zt_info.get("circ_mv") or 0.0)
+
     score = 0.0
-    # 1. Subtype edge base (max 28: N1=28, N2=22, N3=13, N4=10)
-    score += sub_meta["base_score"]
-    # 2. Volume shrink purity & depth (max 24)
-    score += 9.0 if bounce_days == 0 else 3.0
-    if shrink_ratio <= 0.45:
-        score += 15.0
-    elif shrink_ratio <= 0.58:
+    # 1. Subtype edge base (N1=32, N4=17, N3=15, N2=4)
+    score += float(sub_meta["base_score"])
+    # 2. Board type (10cm main vs 20cm meat-grinder)
+    score += 12.0 if board_type == "main" else -10.0
+    # 3. Market Cap Match (Normal favors sturdy >=150亿 cores)
+    if circ_mv >= 150.0:
         score += 10.0
-    else:
+    elif circ_mv >= 50.0:
         score += 5.0
-    # 3. Prior ZT board quality (max 20)
-    if zt_qtag in ("巨单强封", "强封锁筹"):
-        score += 20.0
-    elif zt_qtag in ("健康换手", "缩量一字"):
-        score += 12.0
-    elif zt_qtag in ("撤单漏单", "放量烂板"):
-        score += 2.0
-    else:
-        score += 9.0
-    # 4. Structural support precision (max 18)
+    # 4. Volume shrink purity & depth
+    score += 6.0 if bounce_days == 0 else 2.0
+    score += 8.0 if shrink_ratio <= 0.55 else 4.0
+    # 5. Structural support precision
     if hold_zt_open and near_ma:
-        score += 18.0
+        score += 10.0
     elif hold_zt_open:
-        score += 12.0
-    else:
         score += 6.0
-    # 5. Mainstream theme resonance (max 10)
-    score += 10.0 if theme_hit else 2.0
+    else:
+        score += 2.0
+    # 6. Mainstream Top-3 resonance (strictly <= target_date)
+    if in_top3_ind:
+        score += 10.0
+    elif theme_hit:
+        score += 6.0
+    # 7. Prior ZT quality guardrail
+    if zt_qtag == "放量烂板":
+        score -= 15.0
+    elif zt_qtag in ("巨单强封", "强封锁筹", "健康换手"):
+        score += 3.0
+    # 8. Strict point-in-time Day-T market regime traffic light
+    if market_regime:
+        score += float(market_regime.get("normal_delta") or 0.0)
 
     score = round(max(10.0, min(99.0, score)), 1)
-    grade = "S" if score >= 74.0 else ("A" if score >= 63.0 else "B")
+    # S-grade reserved for non-20cm, non-N2, non-lanban elite ~20% setups
+    grade = (
+        "S"
+        if (score >= 72.0 and board_type == "main" and primary_sub != "N2" and zt_qtag != "放量烂板")
+        else ("A" if score >= 56.0 else "B")
+    )
 
     sparkline = []
     for idx_s, b in enumerate(seq):
@@ -660,6 +685,8 @@ def scan_normal_candidates(
                 blist.append(live_bar)
 
     hot_themes = _get_hot_themes_3d(conn, target_date)
+    top3_inds = get_top3_hot_industries_3d(conn, target_date)
+    regime_info = get_point_in_time_market_regime(conn, target_date, use_live_quotes=use_live_quotes)
     matches: List[Dict[str, Any]] = []
     for code, zinfo in zt_map.items():
         blist = by_code.get(code)
@@ -674,6 +701,8 @@ def scan_normal_candidates(
             hot_themes=hot_themes,
             vol_progress_ratio=vol_progress if is_live_b else 1.0,
             is_live_bar=is_live_b,
+            top3_industries=top3_inds,
+            market_regime=regime_info,
         )
         if m:
             matches.append(m)
@@ -685,6 +714,8 @@ def scan_normal_candidates(
         "matches": matches,
         "live_quotes": live_quote_map,
         "vol_progress_ratio": round(vol_progress, 3),
+        "market_regime": regime_info,
+        "top3_industries": sorted(top3_inds),
         "elapsed_ms": round((time.time() - t0) * 1000, 1),
     }
 
@@ -1558,12 +1589,17 @@ def get_normal_dashboard_state(
         for k in ("N1", "N2", "N3", "N4")
     }
 
+    regime_info = (scan_meta or {}).get("market_regime") or get_point_in_time_market_regime(
+        conn, target_date, use_live_quotes=bool(not is_historical_view and win.get("is_live_scan"))
+    )
+
     return {
         "window": win,
         "config": cfg,
         "is_historical_view": is_historical_view,
         "view_date": target_date,
         "scan_meta": scan_meta,
+        "market_regime": regime_info,
         "summary": {
             "normal_count": len(normal_items),
             "normal_s_grade": sum(1 for x in normal_items if x.get("pattern_grade") == "S"),

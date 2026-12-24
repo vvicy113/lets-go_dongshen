@@ -137,7 +137,8 @@ export const DailyReplayPanel: React.FC<DailyReplayPanelProps> = ({ onOpenDrawer
   const [dayLoading, setDayLoading] = useState<boolean>(false);
 
   // Controls
-  const [statTab, setStatTab] = useState<'regime' | 'month' | 'pattern' | 'mainstream'>('regime');
+  const [startDate, setStartDate] = useState<'2025-10-01' | '2026-01-01' | '2026-08-01'>('2025-10-01');
+  const [statTab, setStatTab] = useState<'grade' | 'regime' | 'month' | 'pattern' | 'mainstream'>('grade');
   const [monthFilter, setMonthFilter] = useState<string>('all');
   const [regimeFilter, setRegimeFilter] = useState<string>('all');
   const [poolTab, setPoolTab] = useState<'special' | 'normal'>('special');
@@ -147,27 +148,32 @@ export const DailyReplayPanel: React.FC<DailyReplayPanelProps> = ({ onOpenDrawer
   const [patternFilter, setPatternFilter] = useState<string>('all');
   const [sortKey, setSortKey] = useState<'t1_close' | 't1_high' | 'score' | 'shrink_pct'>('t1_close');
 
-  const loadOverview = useCallback(async (refresh = false) => {
-    setLoading(true);
-    try {
-      const res = await api.getDailyReplayOverview('2026-08-01', refresh);
-      setData(res);
-      const list = res?.days || [];
-      if (list.length > 0) {
-        // Default select latest day WITH realized T+1 (e.g. 2026-12-23)
-        const firstWithT1 = list.find((d: any) => d.next_date) || list[0];
-        setSelectedDate((prev) => prev || firstWithT1.trade_date);
+  const loadOverview = useCallback(
+    async (refresh = false, sd = startDate) => {
+      setLoading(true);
+      try {
+        const res = await api.getDailyReplayOverview(sd, refresh);
+        setData(res);
+        setMonthFilter('all');
+        const list = res?.days || [];
+        if (list.length > 0) {
+          const firstWithT1 = list.find((d: any) => d.next_date) || list[0];
+          setSelectedDate((prev) =>
+            prev && list.some((x: any) => x.trade_date === prev) ? prev : firstWithT1.trade_date,
+          );
+        }
+      } catch (e) {
+        console.error('Failed to load daily replay overview', e);
+      } finally {
+        setLoading(false);
       }
-    } catch (e) {
-      console.error('Failed to load daily replay overview', e);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    },
+    [startDate],
+  );
 
   useEffect(() => {
-    loadOverview(false);
-  }, [loadOverview]);
+    loadOverview(false, startDate);
+  }, [loadOverview, startDate]);
 
   useEffect(() => {
     if (!selectedDate) return;
@@ -253,10 +259,10 @@ export const DailyReplayPanel: React.FC<DailyReplayPanelProps> = ({ onOpenDrawer
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-sm font-bold text-slate-100">
-                  2026-08 起逐日无未来函数回测（{data?.evaluated_days ?? '—'} 个完整 T+1 交易日）
+                  {startDate.slice(0, 7)} 起逐日无未来函数回测（{data?.evaluated_days ?? '—'} 个完整 T+1 交易日）
                 </h2>
                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 font-mono">
-                  STRICT POINT-IN-TIME (&lt;= T) · ZERO LOOK-AHEAD
+                  V3.1 实证评分 · ZERO LOOK-AHEAD
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
@@ -265,14 +271,34 @@ export const DailyReplayPanel: React.FC<DailyReplayPanelProps> = ({ onOpenDrawer
             </div>
           </div>
 
-          <button
-            onClick={() => loadOverview(true)}
-            disabled={loading}
-            className="px-2.5 py-1.5 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 flex items-center gap-1.5"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            重算缓存
-          </button>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {([
+              { id: '2025-10-01', lbl: '全量14月(25-10起)' },
+              { id: '2026-01-01', lbl: '今年以来(26-01起)' },
+              { id: '2026-08-01', lbl: '近5月(26-08起)' },
+            ] as const).map((rng) => (
+              <button
+                key={rng.id}
+                onClick={() => setStartDate(rng.id)}
+                disabled={loading}
+                className={`px-2 py-1.5 rounded-lg text-xs border transition ${
+                  startDate === rng.id
+                    ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/45 font-bold'
+                    : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-slate-200'
+                }`}
+              >
+                {rng.lbl}
+              </button>
+            ))}
+            <button
+              onClick={() => loadOverview(true, startDate)}
+              disabled={loading}
+              className="px-2.5 py-1.5 rounded-lg text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 flex items-center gap-1.5"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              重算缓存
+            </button>
+          </div>
         </div>
 
         {/* Overall KPI Pair + Breakdown Switcher */}
@@ -320,11 +346,12 @@ export const DailyReplayPanel: React.FC<DailyReplayPanelProps> = ({ onOpenDrawer
             {/* 4-Tab Breakdown Table */}
             <div className="rounded-lg border border-terminal-border/80 bg-terminal-bg/50 p-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 flex-wrap">
                   {[
-                    { id: 'regime', label: '按市场水位（最核心）' },
-                    { id: 'month', label: '按月份（8–12月）' },
-                    { id: 'pattern', label: '按形态 / 分级 / 缩量' },
+                    { id: 'grade', label: '按 V3.1 分级 (S/A/B)' },
+                    { id: 'regime', label: '按市场水位（核心）' },
+                    { id: 'month', label: '按月份明细' },
+                    { id: 'pattern', label: '按形态 / 缩量' },
                     { id: 'mainstream', label: '按主线Top3 / 封板基因' },
                   ].map((t) => (
                     <button
@@ -361,6 +388,27 @@ export const DailyReplayPanel: React.FC<DailyReplayPanelProps> = ({ onOpenDrawer
                     </tr>
                   </thead>
                   <tbody>
+                    {statTab === 'grade' && (
+                      <>
+                        {(['S', 'A', 'B'] as const).map((g) => (
+                          <MiniStatsRow
+                            key={`sp-g-${g}`}
+                            label={`Special · ${g} 级`}
+                            tag={g === 'S' ? 'V3.1 精选' : ''}
+                            s={data.by_grade.special[g]}
+                          />
+                        ))}
+                        {(['S', 'A', 'B'] as const).map((g) => (
+                          <MiniStatsRow
+                            key={`nm-g-${g}`}
+                            label={`Normal  · ${g} 级`}
+                            tag={g === 'S' ? 'V3.1 精选' : ''}
+                            s={data.by_grade.normal[g]}
+                          />
+                        ))}
+                      </>
+                    )}
+
                     {statTab === 'regime' &&
                       (data.by_regime || []).flatMap((r: any) => [
                         <MiniStatsRow key={`sp-${r.regime}`} label={`Special · ${r.label}`} tag={`${r.days}天`} s={r.special} />,
@@ -455,7 +503,7 @@ export const DailyReplayPanel: React.FC<DailyReplayPanelProps> = ({ onOpenDrawer
                     monthFilter === m ? 'bg-slate-200 text-slate-900 border-slate-200 font-bold' : 'bg-slate-900 text-slate-400 border-slate-700'
                   }`}
                 >
-                  {m.slice(5)}月
+                  {m.slice(2)}
                 </button>
               ))}
             </div>
@@ -505,7 +553,7 @@ export const DailyReplayPanel: React.FC<DailyReplayPanelProps> = ({ onOpenDrawer
                       <td className="py-1.5 px-1.5 whitespace-nowrap">
                         <div className="flex items-center gap-1.5">
                           <span className={`font-mono font-bold ${active ? 'text-red-200' : 'text-slate-100'}`}>
-                            {d.trade_date.slice(5)}
+                            {d.trade_date.slice(2)}
                           </span>
                           <span className={`text-[9px] px-1 rounded border ${regimePill(d.regime)}`}>
                             {d.regime}·{d.zt_cnt}板

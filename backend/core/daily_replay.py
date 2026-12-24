@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from backend.core.pattern_normal import get_normal_config, scan_normal_candidates
 from backend.core.pattern_special import get_special_config, scan_special_candidates
 
-REPLAY_CACHE_VERSION = 1
+REPLAY_CACHE_VERSION = 2
 
 
 def _avg(vals: List[Optional[float]]) -> Optional[float]:

@@ -361,8 +361,31 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
           <div className="flex items-center gap-2.5 flex-wrap">
             <h2 className="text-base font-bold text-slate-100 flex items-center gap-2">
               <Leaf className="w-5 h-5 text-emerald-400" />
-              Normal 普通缩量回调 &amp; SSN 追踪池
+              Normal 普通缩量回调 &amp; SSN 追踪池 · V3.1
             </h2>
+            {state?.market_regime && state.market_regime.light !== 'neutral' && (
+              <span
+                title={state.market_regime.tip}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
+                  state.market_regime.light === 'green'
+                    ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/50'
+                    : state.market_regime.light === 'blue'
+                      ? 'bg-sky-500/20 text-sky-200 border-sky-500/50'
+                      : 'bg-red-500/20 text-red-200 border-red-500/50'
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    state.market_regime.light === 'green'
+                      ? 'bg-emerald-400'
+                      : state.market_regime.light === 'blue'
+                        ? 'bg-sky-400'
+                        : 'bg-red-400 animate-pulse'
+                  }`}
+                />
+                {state.market_regime.label} · {state.market_regime.tip}
+              </span>
+            )}
             {state?.is_historical_view ? (
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold bg-amber-500/20 text-amber-200 border border-amber-500/45">
                 <History className="w-3.5 h-3.5" />

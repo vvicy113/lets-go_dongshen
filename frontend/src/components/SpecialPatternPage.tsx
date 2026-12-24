@@ -493,8 +493,31 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
           <div className="flex items-center gap-2.5 flex-wrap">
             <h1 className="text-base font-bold text-slate-100 flex items-center gap-2">
               <Sparkles className="w-5 h-5 text-amber-400" />
-              形态猎手 · Special & SSP
+              形态猎手 · Special &amp; SSP · V3.1
             </h1>
+            {state?.market_regime && state.market_regime.light !== 'neutral' && (
+              <span
+                title={state.market_regime.tip}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
+                  state.market_regime.light === 'green'
+                    ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/50'
+                    : state.market_regime.light === 'blue'
+                      ? 'bg-sky-500/20 text-sky-200 border-sky-500/50'
+                      : 'bg-red-500/20 text-red-200 border-red-500/50'
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    state.market_regime.light === 'green'
+                      ? 'bg-emerald-400'
+                      : state.market_regime.light === 'blue'
+                        ? 'bg-sky-400'
+                        : 'bg-red-400 animate-pulse'
+                  }`}
+                />
+                {state.market_regime.label} · {state.market_regime.tip}
+              </span>
+            )}
 
             {state?.is_historical_view ? (
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold bg-amber-500/20 text-amber-200 border border-amber-500/45">

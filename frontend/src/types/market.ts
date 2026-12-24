@@ -1094,11 +1094,22 @@ export interface SpecialAuditLogItem {
   reason: string;
 }
 
+export interface PatternMarketRegime {
+  zt_cnt: number | null;
+  regime: string;
+  light: 'green' | 'blue' | 'red' | 'neutral';
+  label: string;
+  special_delta: number;
+  normal_delta: number;
+  tip: string;
+}
+
 export interface SpecialDashboardState {
   window: SpecialWindowStatus;
   config: SpecialPatternConfig;
   is_historical_view: boolean;
   view_date: string;
+  market_regime?: PatternMarketRegime;
   scan_meta: {
     candidate_count: number;
     elapsed_ms: number;
@@ -1310,6 +1321,7 @@ export interface NormalDashboardState {
   config: NormalPatternConfig;
   is_historical_view: boolean;
   view_date: string;
+  market_regime?: PatternMarketRegime;
   scan_meta: {
     candidate_count: number;
     elapsed_ms: number;

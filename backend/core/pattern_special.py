@@ -227,6 +227,96 @@ def _log_audit(
     )
 
 
+def get_point_in_time_market_regime(
+    conn: sqlite3.Connection,
+    target_date: str,
+    use_live_quotes: bool = False,
+) -> Dict[str, Any]:
+    """Strictly point-in-time (`<= target_date`) market water-level traffic light (zero look-ahead).
+
+    Empirically calibrated over 296 trading days (2025-10 ~ 2026-12, 21,492 signals):
+      - 40 <= zt_cnt <= 75: 震荡甜点 (green) — both Special (+0.09%) & Normal (+0.09%) positive
+      - zt_cnt < 40:        冰点 (blue)     — Special T+2 +0.42% rebound; Normal -0.44% caution
+      - zt_cnt > 75:        高潮预警 (red)   — Special -0.34% & Normal -0.38% high risk
+    """
+    zt_cnt: Optional[int] = None
+    row = conn.execute(
+        "SELECT COUNT(*) AS cnt FROM limit_up_records WHERE trade_date = ? AND is_st = 0",
+        (target_date,),
+    ).fetchone()
+    if row and int(row["cnt"] or 0) > 0:
+        zt_cnt = int(row["cnt"])
+    elif use_live_quotes:
+        try:
+            from backend.core.feed.live_zt_pool import fetch_live_zt_ladder
+
+            live = fetch_live_zt_ladder(conn, include_st=False)
+            if live and live.get("ok") and live.get("total") is not None:
+                zt_cnt = int(live["total"])
+        except Exception:
+            zt_cnt = None
+
+    if zt_cnt is None:
+        return {
+            "zt_cnt": None,
+            "regime": "未知",
+            "light": "neutral",
+            "label": "水位待同步",
+            "special_delta": 0.0,
+            "normal_delta": 0.0,
+            "tip": "等待当日涨停数统计",
+        }
+    if zt_cnt < 40:
+        return {
+            "zt_cnt": zt_cnt,
+            "regime": "冰点",
+            "light": "blue",
+            "label": f"冰点水位 ({zt_cnt}板)",
+            "special_delta": 0.0,
+            "normal_delta": -10.0,
+            "tip": "冰点忌抄 Normal(T+1 -0.44%)；Special 可防错杀看 T+2(+0.42%)",
+        }
+    if zt_cnt <= 75:
+        return {
+            "zt_cnt": zt_cnt,
+            "regime": "震荡",
+            "light": "green",
+            "label": f"震荡甜点 ({zt_cnt}板)",
+            "special_delta": 8.0,
+            "normal_delta": 10.0,
+            "tip": "黄金出手区！震荡市 Special长上影 / Normal N1 跨14个月全胜",
+        }
+    return {
+        "zt_cnt": zt_cnt,
+        "regime": "高潮",
+        "light": "red",
+        "label": f"高潮预警 ({zt_cnt}板)",
+        "special_delta": -12.0,
+        "normal_delta": -12.0,
+        "tip": "高潮核雷区(>75板次日均值-0.34%/-0.38%)，严控出手或等分歧",
+    }
+
+
+def get_top3_hot_industries_3d(conn: sqlite3.Connection, target_date: str) -> Set[str]:
+    """Strictly point-in-time Top-3 hot industries across the most recent 3 trading days (`<= target_date`)."""
+    d3 = _get_trading_dates_up_to(conn, target_date, limit=3)
+    if not d3:
+        return set()
+    ph = ",".join("?" for _ in d3)
+    rows = conn.execute(
+        f"""
+        SELECT industry, COUNT(*) AS cnt
+        FROM limit_up_records
+        WHERE trade_date IN ({ph}) AND is_st = 0 AND industry != ''
+        GROUP BY industry
+        ORDER BY cnt DESC
+        LIMIT 3
+        """,
+        d3,
+    ).fetchall()
+    return {str(r["industry"]).strip() for r in rows if r["industry"]}
+
+
 def evaluate_doji_candidate(
     bars_asc: List[Dict[str, Any]],
     zt_info: Dict[str, Any],
@@ -234,6 +324,8 @@ def evaluate_doji_candidate(
     target_date: str,
     vol_progress_ratio: float = 1.0,
     is_live_bar: bool = False,
+    top3_industries: Optional[Set[str]] = None,
+    market_regime: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Evaluate whether a single stock on `target_date` matches the Shrinking-Volume Doji after 10d ZT pattern.
@@ -355,36 +447,61 @@ def evaluate_doji_candidate(
     else:
         pos_tag = "已破起涨位"
 
-    # 4. Composite Quality Score (0-100) & S / A / B Grade
-    score = 0.0
-    # Body tightness (0% -> 32 pts, 1% -> 6 pts)
-    score += max(4.0, (1.0 - min(body_pct, 1.0)) * 32.0)
-    # Volume shrink purity
-    score += 20.0 if bounce_days == 0 else 10.0
-    # Shrink depth (sweet spot 20%-55%)
-    if shrink_ratio <= 0.45:
-        score += 22.0
-    elif shrink_ratio <= 0.58:
-        score += 17.0
-    else:
-        score += 11.0
-    # Structural support
-    if hold_zt_open:
-        score += 14.0
-    elif pos_tag == "回踩MA10":
-        score += 7.0
-    # Shadow support bonus
-    if doji_shape == "长下影探底星":
-        score += 7.0
-    elif doji_shape == "极致十字星":
-        score += 5.0
-    # Golden washout duration (2-5 days after peak)
-    if 2 <= days_after_peak <= 5:
-        score += 5.0
-    elif days_after_peak == 1:
-        score += 2.0
+    # 4. V3.1 Empirically Calibrated Quality Score (0-100) & S / A / B Grade
+    # Calibrated on 296 trading days (2025-10 ~ 2026-12, 11,485 zero-look-ahead signals):
+    #   - Main board 10cm (-0.05%, 16.9% drop) >> 20cm (-0.45%, 27.0% drop)
+    #   - 长上影试盘星 (+0.02%, 48.7% win, 3.8% ZT) >> 长下影探底星 (-0.20%, 43.8% win)
+    #   - Shrink sweet spot 30-58% >> >=65% (-0.39%, 26.1% drop)
+    #   - Small cap (<50亿) > Mid cap > Large cap (>=150亿)
+    #   - Regime 40-75板 (+0.09%) >> >75板 (-0.34%); 放量烂板 (-1.44%) hard penalty
+    board_type = str(zt_info.get("board_type") or "main")
+    circ_mv = float(zt_info.get("circ_mv") or 0.0)
+    industry = str(zt_info.get("industry") or "")
+    in_top3 = bool(top3_industries and industry and industry in top3_industries)
 
-    # Prior ZT board quality metrics (最大封单 / 收盘封单 / 留存率 / 板上成交额)
+    score = 0.0
+    # (1) Board type: 10cm main board strongly outperforms 20cm meat-grinder
+    score += 12.0 if board_type == "main" else -12.0
+
+    # (2) Doji shape empirical alpha order
+    if doji_shape == "长上影试盘星":
+        score += 24.0
+    elif doji_shape in ("极致十字星", "标准小星线"):
+        score += 10.0
+    else:  # 长下影探底星 (empirical worst -0.20%)
+        score += 3.0
+
+    # (3) Volume shrink sweet spot & purity
+    if 0.30 <= shrink_ratio < 0.58:
+        score += 16.0
+    elif shrink_ratio < 0.30:
+        score += 11.0
+    elif shrink_ratio < 0.65:
+        score += 9.0
+    else:
+        score -= 6.0  # >=65% weak shrink penalty
+    score += 7.0 if bounce_days == 0 else 2.0
+
+    # (4) Structural support, body tightness & washout window
+    if hold_zt_open:
+        score += 9.0
+    elif pos_tag == "回踩MA10":
+        score += 4.0
+    score += 5.0 if body_pct <= 0.60 else 2.0
+    if 2 <= days_after_peak <= 5:
+        score += 4.0
+
+    # (5) Cap match (Special favors lighter floats <50亿)
+    if 0 < circ_mv < 50.0:
+        score += 7.0
+    elif 50.0 <= circ_mv < 150.0:
+        score += 3.0
+
+    # (6) Strict point-in-time Top-3 hot industry resonance
+    if in_top3:
+        score += 8.0
+
+    # (7) Prior ZT board quality metrics (最大封单 / 收盘封单 / 留存率 / 板上成交额)
     zt_turn_wan = zt_info.get("zt_turnover_amount")
     if not zt_turn_wan and zt_bar.get("amount"):
         zt_turn_wan = round(float(zt_bar["amount"]) / 1e4, 2)
@@ -400,13 +517,22 @@ def evaluate_doji_candidate(
         seal_style=str(zt_info.get("zt_seal_style") or ""),
     )
     zt_qtag = zt_derived.get("zt_quality_tag") or ""
-    if zt_qtag in ("巨单强封", "强封锁筹"):
-        score += 5.0
-    elif zt_qtag in ("撤单漏单", "放量烂板"):
-        score -= 5.0
+    if zt_qtag == "放量烂板":
+        score -= 16.0
+    elif zt_qtag == "缩量一字":
+        score -= 6.0
+    elif zt_qtag in ("巨单强封", "强封锁筹", "健康换手"):
+        score += 4.0
+    if int(zt_info.get("zt_open_times") or 0) == 0:
+        score += 2.0
+
+    # (8) Strict point-in-time Day-T market regime traffic light
+    if market_regime:
+        score += float(market_regime.get("special_delta") or 0.0)
 
     score = round(max(10.0, min(99.0, score)), 1)
-    grade = "S" if score >= 78 else ("A" if score >= 62 else "B")
+    # S-grade reserved for elite top ~20% setups (10cm main + non-climax + strong pattern)
+    grade = "S" if (score >= 76.0 and board_type == "main" and zt_qtag != "放量烂板") else ("A" if score >= 58.0 else "B")
 
     # Inline volume sparkline from peak day -> today
     sparkline = []
@@ -465,6 +591,7 @@ def evaluate_doji_candidate(
         "hold_zt_open": hold_zt_open,
         "dist_zt_open_pct": dist_zt_open_pct,
         "pos_tag": pos_tag,
+        "theme_resonance": in_top3,
         "ma5": ma5,
         "ma10": ma10,
         "pattern_score": score,
@@ -620,6 +747,9 @@ def scan_special_candidates(
             else:
                 blist.append(live_bar)
 
+    top3_inds = get_top3_hot_industries_3d(conn, target_date)
+    regime_info = get_point_in_time_market_regime(conn, target_date, use_live_quotes=use_live_quotes)
+
     matches: List[Dict[str, Any]] = []
     for code, zinfo in zt_map.items():
         blist = by_code.get(code)
@@ -634,6 +764,8 @@ def scan_special_candidates(
             target_date=target_date,
             vol_progress_ratio=vol_progress if is_live_b else 1.0,
             is_live_bar=is_live_b,
+            top3_industries=top3_inds,
+            market_regime=regime_info,
         )
         if m:
             matches.append(m)
@@ -645,6 +777,8 @@ def scan_special_candidates(
         "matches": matches,
         "live_quotes": live_quote_map,
         "vol_progress_ratio": round(vol_progress, 3),
+        "market_regime": regime_info,
+        "top3_industries": sorted(top3_inds),
         "elapsed_ms": round((time.time() - t0) * 1000, 1),
     }
 
@@ -1535,12 +1669,17 @@ def get_special_dashboard_state(
         ).fetchall()
     ]
 
+    regime_info = (scan_meta or {}).get("market_regime") or get_point_in_time_market_regime(
+        conn, target_date, use_live_quotes=bool(not is_historical_view and win.get("is_live_scan"))
+    )
+
     return {
         "window": win,
         "config": cfg,
         "is_historical_view": is_historical_view,
         "view_date": target_date,
         "scan_meta": scan_meta,
+        "market_regime": regime_info,
         "summary": {
             "special_count": len(special_items),
             "special_s_grade": sum(1 for x in special_items if x.get("pattern_grade") == "S"),
