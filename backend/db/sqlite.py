@@ -687,6 +687,67 @@ CREATE TABLE IF NOT EXISTS active_positions (
     status TEXT NOT NULL DEFAULT 'holding', -- 'holding' | 'closed'
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- ========================
+-- H. 决策验证账本域 (会话推演归档 / 四组对照 / 人机观点验真)
+-- ========================
+CREATE TABLE IF NOT EXISTS decision_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trade_date TEXT NOT NULL,
+    session_type TEXT NOT NULL DEFAULT 'switch', -- 'switch' | 'special_audit' | 'review'
+    title TEXT NOT NULL DEFAULT '',
+    regime_summary TEXT NOT NULL DEFAULT '',
+    sold_json TEXT NOT NULL DEFAULT '{}',
+    bought_json TEXT NOT NULL DEFAULT '{}',
+    lhb_summary_json TEXT NOT NULL DEFAULT '{}',
+    discussion_md TEXT NOT NULL DEFAULT '',
+    verdict_summary TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open', -- 'open' | 'partial' | 'verified'
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(trade_date, session_type)
+);
+CREATE INDEX IF NOT EXISTS idx_dec_sessions_date ON decision_sessions(trade_date DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS decision_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL,
+    ts_code TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'candidate', -- 'bought' | 'sold' | 'candidate' | 'avoided' | 'anchor' | 'special_batch'
+    source_pool TEXT NOT NULL DEFAULT '',
+    grade TEXT NOT NULL DEFAULT '',
+    sector_tag TEXT NOT NULL DEFAULT '',
+    zt_quality_tag TEXT NOT NULL DEFAULT '',
+    ref_price REAL NOT NULL DEFAULT 0,
+    close_price REAL NOT NULL DEFAULT 0,
+    stop_price REAL,
+    reason TEXT NOT NULL DEFAULT '',
+    snapshots_json TEXT NOT NULL DEFAULT '[]',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(session_id, ts_code, role),
+    FOREIGN KEY(session_id) REFERENCES decision_sessions(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_dec_items_session ON decision_items(session_id, role, sort_order);
+
+CREATE TABLE IF NOT EXISTS decision_hypotheses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id INTEGER NOT NULL,
+    trade_date TEXT NOT NULL,
+    owner TEXT NOT NULL DEFAULT 'consensus', -- 'user' | 'ai' | 'consensus'
+    category TEXT NOT NULL DEFAULT 'theme', -- 'theme_top' | 'theme_new' | 'stock_rank' | 'avoid_rule' | 'lhb_signal'
+    claim TEXT NOT NULL,
+    direction TEXT NOT NULL DEFAULT 'bullish', -- 'bullish' | 'bearish' | 'compare'
+    watch_codes_json TEXT NOT NULL DEFAULT '[]',
+    expected_rule TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending', -- 'pending' | 'hit' | 'miss' | 'partial'
+    manual_override INTEGER NOT NULL DEFAULT 0,
+    auto_metrics_json TEXT NOT NULL DEFAULT '{}',
+    verdict_note TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(session_id) REFERENCES decision_sessions(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_dec_hyp_session ON decision_hypotheses(session_id, id);
 """
 
 DEFAULT_WATCHLIST_GROUPS = [

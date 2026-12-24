@@ -15,6 +15,7 @@ from backend.routers import (
     combat,
     concepts,
     execution,
+    journal,
     ledger,
     lhb,
     market,
@@ -75,6 +76,7 @@ app.include_router(normal.router)
 app.include_router(regime.router)
 app.include_router(anchors.router)
 app.include_router(combat.router)
+app.include_router(journal.router)
 app.include_router(execution.router)
 app.include_router(system.router)
 

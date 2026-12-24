@@ -6,6 +6,7 @@ import { ChartWorkbench } from './components/ChartWorkbench';
 import { ConceptMembersDrawer } from './components/ConceptMembersDrawer';
 import { ConceptZtImportModal } from './components/ConceptZtImportModal';
 import { DataCenterPage } from './components/DataCenterPage';
+import { DecisionJournalPage } from './components/DecisionJournalPage';
 import { DiaryPage } from './components/DiaryPage';
 import { IntradayRadarPage } from './components/IntradayRadarPage';
 import { LedgerPage } from './components/LedgerPage';
@@ -95,6 +96,7 @@ export default function App() {
     ledger: '交割归因',
     lhb: '游资龙虎榜',
     special: '形态猎手',
+    journal: '验证账本',
     radar: '盘中雷达',
     ai: 'AI 助手',
     backtest: '回测演练',
@@ -375,6 +377,23 @@ export default function App() {
     });
   };
 
+  const handleCompareCodes = (title: string, codes: string[], names?: Record<string, string>) => {
+    const clean = codes.filter(Boolean).slice(0, 6);
+    if (clean.length === 0) return;
+    setWorkbenchStock(clean[0]);
+    setCompareCodes(clean);
+    setChartInitialMode('compare');
+    setQueueTitle(title);
+    setStockQueue(clean.map((c) => ({ ts_code: c, name: names?.[c] || c })));
+    setDrawerStock(null);
+    setActiveTab('chart');
+    recordJump(`对比 · ${title}`, 'stock', {
+      activeTab: 'chart',
+      workbenchStock: clean[0],
+      drawerStock: null,
+    });
+  };
+
   const handleGlobalSearchSelect = (tsCode: string, name?: string) => {
     const labelName = name || tsCode;
     setWorkbenchStock(tsCode);
@@ -623,6 +642,14 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'journal' && (
+            <DecisionJournalPage
+              onOpenDrawer={handlePickFromOverview}
+              onOpenWorkbench={handleOpenInWorkbench}
+              onCompareCodes={handleCompareCodes}
+            />
+          )}
+
           {activeTab === 'radar' && (
             <IntradayRadarPage
               tradeDate={tradeDate}
@@ -645,9 +672,9 @@ export default function App() {
         </main>
       </div>
 
-      {/* Quick Slide-Over K-Line Drawer on Overview Page */}
+      {/* Quick Slide-Over K-Line Drawer on Overview & Verification Journal Pages */}
       <QuickChartDrawer
-        tsCode={activeTab === 'overview' ? drawerStock : null}
+        tsCode={activeTab === 'overview' || activeTab === 'journal' ? drawerStock : null}
         queue={stockQueue}
         queueTitle={queueTitle}
         tradeDate={tradeDate}

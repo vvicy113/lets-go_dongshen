@@ -553,6 +553,19 @@ export const api = {
   }) => sendJson<any>('/api/combat/plans/generate', 'POST', payload),
   archiveCombatPlan: (planId: number) => sendJson<{ ok: boolean }>(`/api/combat/plans/${planId}`, 'DELETE'),
 
+  // === Decision Verification Journal (Hybrid Chat + Visual Ledger) ===
+  listJournalSessions: (live = true) => getJson<any>(`/api/journal/sessions?live=${live ? 'true' : 'false'}`),
+  getJournalSession: (sessionId: number, live = true) =>
+    getJson<any>(`/api/journal/sessions/${sessionId}?live=${live ? 'true' : 'false'}`),
+  upsertJournalSession: (payload: Record<string, unknown>) => sendJson<any>('/api/journal/sessions', 'POST', payload),
+  deleteJournalSession: (sessionId: number) => sendJson<{ ok: boolean }>(`/api/journal/sessions/${sessionId}`, 'DELETE'),
+  updateJournalHypothesis: (
+    hypId: number,
+    payload: { status: 'pending' | 'hit' | 'miss' | 'partial'; verdict_note?: string; manual_override?: boolean },
+  ) => sendJson<any>(`/api/journal/hypotheses/${hypId}`, 'PATCH', payload),
+  getJournalSpecialAudit: (tradeDate: string) =>
+    getJson<any>(`/api/journal/special-audit?trade_date=${encodeURIComponent(tradeDate)}`),
+
   // === System & Data Pipelines ===
   getCoverage: () => getJson<DataCoverage>('/api/system/coverage'),
   triggerLocalImport: (datasDir?: string) =>

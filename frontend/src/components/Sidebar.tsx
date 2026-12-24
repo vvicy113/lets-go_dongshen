@@ -3,6 +3,7 @@ import {
   Activity,
   Bot,
   CandlestickChart,
+  ClipboardCheck,
   Database,
   FileSpreadsheet,
   Flame,
@@ -21,6 +22,7 @@ export type NavTab =
   | 'ledger'
   | 'lhb'
   | 'special'
+  | 'journal'
   | 'radar'
   | 'ai'
   | 'backtest'
@@ -56,6 +58,7 @@ const GROUPS: Array<{
     title: '作战与回测 · V2+',
     items: [
       { id: 'special', label: '形态猎手', icon: Sparkles },
+      { id: 'journal', label: '验证账本', icon: ClipboardCheck, badge: 'NEW' },
       { id: 'radar', label: '盘中雷达', icon: Radio, badge: 'LIVE' },
       { id: 'ai', label: 'AI 助手', icon: Bot },
       { id: 'backtest', label: '回测演练', icon: FlaskConical },
