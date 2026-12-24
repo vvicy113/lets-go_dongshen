@@ -836,10 +836,12 @@ export const LimitUpLadder: React.FC<LimitUpLadderProps> = ({
               className="bg-terminal-bg border border-terminal-border rounded-md px-2 py-1 text-[11px] text-slate-300 focus:outline-none focus:border-amber-500/50"
             >
               <option value="first_seal_time">按首封时间</option>
-              <option value="seal_amount">按封单额</option>
+              <option value="max_seal_amount">按最大封单额</option>
+              <option value="seal_amount">按收盘封单额</option>
+              <option value="board_turnover">按板上成交额</option>
+              <option value="turnover_amount">按全天成交额</option>
               <option value="popularity_rank">按人气排名</option>
               <option value="auction_pct">按竞价涨幅</option>
-              <option value="turnover_amount">按成交额</option>
             </select>
           </div>
         </div>
@@ -1112,13 +1114,20 @@ export const LimitUpLadder: React.FC<LimitUpLadderProps> = ({
                                               {stock.first_seal_hhmm || '--:--'}
                                             </span>
                                           </div>
-                                          <div className="mt-1 flex items-center justify-between text-[10px] font-mono text-slate-400">
-                                            <span className="text-amber-300">封 {fmtSealWan(stock.seal_amount)}</span>
-                                            <span>
-                                              换 {stock.turnover_rate != null ? `${stock.turnover_rate.toFixed(1)}%` : '--'}
+                                          <div className="mt-1 flex items-center justify-between text-[10px] font-mono text-slate-400 gap-1.5">
+                                            <span className="text-amber-300 truncate">
+                                              封 {fmtSealWan(stock.seal_amount)}
+                                              {stock.lu_limit_order != null && stock.lu_limit_order > 0
+                                                ? ` / 高${fmtSealWan(stock.lu_limit_order)}`
+                                                : ''}
                                             </span>
-                                            <span>
-                                              {stock.circ_mv != null ? `${stock.circ_mv.toFixed(0)}亿` : '--'}
+                                            <span className="text-cyan-300 shrink-0">
+                                              {stock.board_turnover_amount != null && stock.board_turnover_amount > 0
+                                                ? `板${fmtSealWan(stock.board_turnover_amount)}`
+                                                : `额${fmtSealWan(stock.turnover_amount)}`}
+                                            </span>
+                                            <span className="shrink-0">
+                                              换 {stock.turnover_rate != null ? `${stock.turnover_rate.toFixed(1)}%` : '--'}
                                             </span>
                                           </div>
                                         </button>
@@ -1176,7 +1185,8 @@ export const LimitUpLadder: React.FC<LimitUpLadderProps> = ({
                     <th className="py-2 px-2 text-center font-medium">梯队</th>
                     <th className="py-2 px-2 text-right font-medium">现价/涨幅</th>
                     <th className="py-2 px-2 text-center font-medium">首封/末封</th>
-                    <th className="py-2 px-2 text-right font-medium">封单额</th>
+                    <th className="py-2 px-2 text-right font-medium">收盘封单 / 最大封单</th>
+                    <th className="py-2 px-2 text-right font-medium">全天额 / 板上成交</th>
                     <th className="py-2 px-2 text-right font-medium">换手/市值</th>
                     <th className="py-2 px-3 text-left font-medium">涨停概念（点胶囊查同概念全部股票）</th>
                   </tr>
@@ -1238,8 +1248,38 @@ export const LimitUpLadder: React.FC<LimitUpLadderProps> = ({
                               ? `→${stock.last_seal_hhmm}`
                               : ''}
                           </td>
-                          <td className="py-2 px-2 text-right font-mono tabular-nums text-amber-300 whitespace-nowrap">
-                            {fmtSealWan(stock.seal_amount)}
+                          <td className="py-2 px-2 text-right font-mono tabular-nums whitespace-nowrap">
+                            <div className="text-amber-300">{fmtSealWan(stock.seal_amount)}</div>
+                            <div className="text-[10px] text-slate-400">
+                              {stock.lu_limit_order != null && stock.lu_limit_order > 0 ? (
+                                <>
+                                  <span className="text-red-300">高{fmtSealWan(stock.lu_limit_order)}</span>
+                                  {stock.seal_retain_ratio != null && (
+                                    <span
+                                      className={`ml-1 ${
+                                        stock.seal_retain_ratio < 25 ? 'text-emerald-400' : 'text-slate-500'
+                                      }`}
+                                    >
+                                      ({stock.seal_retain_ratio.toFixed(0)}%)
+                                    </span>
+                                  )}
+                                </>
+                              ) : (
+                                '--'
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-2 px-2 text-right font-mono tabular-nums whitespace-nowrap">
+                            <div className="text-slate-200">{fmtSealWan(stock.turnover_amount)}</div>
+                            <div className="text-[10px] text-cyan-300">
+                              {stock.board_turnover_amount != null && stock.board_turnover_amount > 0
+                                ? `板${fmtSealWan(stock.board_turnover_amount)}${
+                                    stock.board_turnover_ratio != null
+                                      ? `(${stock.board_turnover_ratio.toFixed(0)}%)`
+                                      : ''
+                                  }`
+                                : '--'}
+                            </div>
                           </td>
                           <td className="py-2 px-2 text-right font-mono tabular-nums text-slate-400 whitespace-nowrap">
                             {stock.turnover_rate != null ? `${stock.turnover_rate.toFixed(1)}%` : '--'}
@@ -1424,29 +1464,91 @@ export const LimitUpLadder: React.FC<LimitUpLadderProps> = ({
                             </div>
                           )}
 
-                          <div className="mt-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-400">
-                            <span>封 {fmtSealWan(stock.seal_amount)}</span>
-                            <span>
-                              {stock.open_times > 0 ? (
-                                <span className="text-cyan-300">{stock.open_times}开</span>
-                              ) : (
-                                '0开'
-                              )}
-                            </span>
-                            <span>
-                              换 {stock.turnover_rate != null ? `${stock.turnover_rate.toFixed(1)}%` : '--'}
-                            </span>
-                            <span>
-                              竞{' '}
-                              <span className={pctColorClass(stock.auction_pct)}>
-                                {stock.auction_pct != null
-                                  ? `${stock.auction_pct > 0 ? '+' : ''}${stock.auction_pct.toFixed(1)}%`
-                                  : '--'}
+                          <div className="mt-1.5 pt-1 border-t border-terminal-border/50 space-y-0.5 text-[10px] font-mono tabular-nums text-slate-400">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <div className="flex items-center gap-1.5 min-w-0 truncate">
+                                <span title="收盘封单金额">
+                                  封 <b className="text-amber-300">{fmtSealWan(stock.seal_amount)}</b>
+                                </span>
+                                {stock.lu_limit_order != null && stock.lu_limit_order > 0 && (
+                                  <span title="盘中最大封单金额（及收盘封单留存率）">
+                                    高{' '}
+                                    <b
+                                      className={
+                                        stock.lu_limit_order >= 10000 ? 'text-red-300' : 'text-slate-200'
+                                      }
+                                    >
+                                      {fmtSealWan(stock.lu_limit_order)}
+                                    </b>
+                                    {stock.seal_retain_ratio != null && (
+                                      <span
+                                        className={`ml-0.5 ${
+                                          stock.seal_retain_ratio < 25
+                                            ? 'text-emerald-400'
+                                            : stock.seal_retain_ratio >= 60
+                                            ? 'text-amber-300/90'
+                                            : 'text-slate-500'
+                                        }`}
+                                      >
+                                        ({stock.seal_retain_ratio.toFixed(0)}%)
+                                      </span>
+                                    )}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {stock.zt_quality_tag &&
+                                  (stock.zt_quality_tag === '巨单强封' ||
+                                    stock.zt_quality_tag === '强封锁筹' ||
+                                    stock.zt_quality_tag === '撤单漏单' ||
+                                    stock.zt_quality_tag === '放量烂板') && (
+                                    <span
+                                      className={`px-1 rounded text-[9px] border ${
+                                        stock.zt_quality_tag === '巨单强封' || stock.zt_quality_tag === '强封锁筹'
+                                          ? 'bg-red-500/15 text-red-200 border-red-500/40'
+                                          : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                      }`}
+                                    >
+                                      {stock.zt_quality_tag}
+                                    </span>
+                                  )}
+                                <span>
+                                  {stock.open_times > 0 ? (
+                                    <span className="text-cyan-300">{stock.open_times}开</span>
+                                  ) : (
+                                    '0开'
+                                  )}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span title="涨停日全天成交额">额 {fmtSealWan(stock.turnover_amount)}</span>
+                              <span
+                                className="text-cyan-300/90"
+                                title={`涨停价位板上成交额${
+                                  stock.board_turnover_ratio != null
+                                    ? `（占全天 ${stock.board_turnover_ratio.toFixed(0)}%）`
+                                    : ''
+                                }${
+                                  stock.seal_to_turnover != null ? ` · 封成比 ${stock.seal_to_turnover}` : ''
+                                }`}
+                              >
+                                板上 {fmtSealWan(stock.board_turnover_amount)}
                               </span>
-                            </span>
-                            <span>
-                              {stock.circ_mv != null ? `${stock.circ_mv.toFixed(0)}亿` : '--'}
-                            </span>
+                              <span>
+                                换 {stock.turnover_rate != null ? `${stock.turnover_rate.toFixed(1)}%` : '--'}
+                              </span>
+                              <span>
+                                竞{' '}
+                                <span className={pctColorClass(stock.auction_pct)}>
+                                  {stock.auction_pct != null
+                                    ? `${stock.auction_pct > 0 ? '+' : ''}${stock.auction_pct.toFixed(1)}%`
+                                    : '--'}
+                                </span>
+                              </span>
+                              <span>{stock.circ_mv != null ? `${stock.circ_mv.toFixed(0)}亿` : '--'}</span>
+                            </div>
                           </div>
                         </button>
                       );

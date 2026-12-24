@@ -126,6 +126,22 @@ fi
 restart_server() {
   local uid
   uid="$(id -u)"
+  # Guard against macOS dual-bind shadowing: a stray process bound specifically to
+  # 127.0.0.1:$PORT takes precedence over launchd's 0.0.0.0:$PORT and causes
+  # stale-backend / 404 mismatches. Clean up any orphaned 127.0.0.1:$PORT uvicorn first.
+  local stray_pids
+  stray_pids="$(lsof -nP -iTCP@127.0.0.1:"${PORT}" -sTCP:LISTEN -t 2>/dev/null || true)"
+  if [ -n "$stray_pids" ]; then
+    for spid in $stray_pids; do
+      local scmd
+      scmd="$(ps -o command= -p "$spid" 2>/dev/null || true)"
+      if echo "$scmd" | grep -q "uvicorn.*backend\.main:app"; then
+        log "WARN: 发现残留的 127.0.0.1:${PORT} uvicorn 进程 (PID ${spid}) 抢占本地回环端口，自动清理..."
+        kill "$spid" 2>/dev/null || true
+      fi
+    done
+    sleep 0.5
+  fi
   if launchctl print "gui/${uid}/${SERVER_LABEL}" >/dev/null 2>&1; then
     launchctl kickstart -k "gui/${uid}/${SERVER_LABEL}"
   else

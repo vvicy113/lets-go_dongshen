@@ -108,7 +108,13 @@ export const WatchlistScreenerPage: React.FC<WatchlistScreenerPageProps> = ({
   };
 
   const partitioned = useMemo(() => {
-    const special = groups.filter((g) => g.group_type === 'special_live' || g.group_type === 'special_ssp');
+    const special = groups.filter(
+      (g) =>
+        g.group_type === 'special_live' ||
+        g.group_type === 'special_ssp' ||
+        g.group_type === 'normal_live' ||
+        g.group_type === 'normal_ssn',
+    );
     const manual = groups.filter((g) => !g.group_type || g.group_type === 'manual');
     const concept = groups.filter((g) => g.group_type === 'concept_cluster');
     const smart = groups.filter((g) => g.group_type === 'smart_pool');
@@ -282,7 +288,7 @@ export const WatchlistScreenerPage: React.FC<WatchlistScreenerPageProps> = ({
                 <div className="flex items-center justify-between text-[11px] font-semibold text-amber-300 py-0.5">
                   <span className="flex items-center gap-1">
                     <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                    Special & SSP 形态专用组
+                    形态猎手专用组 (Special/SSP · Normal/SSN)
                   </span>
                 </div>
                 <div className="space-y-1 pl-1">

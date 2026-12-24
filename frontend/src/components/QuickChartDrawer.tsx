@@ -6,6 +6,7 @@ import {
   ChevronUp,
   FastForward,
   Flame,
+  Link2,
   Sparkles,
   Tag,
   X,
@@ -13,6 +14,8 @@ import {
 import { api } from '../api/client';
 import { useViewportMetrics } from '../hooks/useDisplayScale';
 import type {
+  AnchorOverlayResponse,
+  AnchorStockItem,
   IntradayResponse,
   KlineBar,
   LiveQuote5Level,
@@ -27,6 +30,7 @@ import {
   pctColorClass,
   sealStyleMeta,
 } from '../utils/format';
+import { AnchorLinkagePanel } from './AnchorLinkagePanel';
 import { IntradayChartCanvas } from './IntradayChartCanvas';
 import { KlineChartCanvas } from './KlineChartCanvas';
 import { OrderBookPanel } from './OrderBookPanel';
@@ -78,7 +82,34 @@ export const QuickChartDrawer: React.FC<QuickChartDrawerProps> = ({
   const [showBoll, setShowBoll] = useState(false);
   const [showZt, setShowZt] = useState(true);
   const [subMode, setSubMode] = useState<'vol' | 'macd'>('vol');
+  // P2: Collapsible Anchor Linkage Panel (default collapsed per user preference!)
+  const [showAnchors, setShowAnchors] = useState(false);
+  const [overlayAnchor, setOverlayAnchor] = useState<AnchorStockItem | null>(null);
+  const [overlayData, setOverlayData] = useState<AnchorOverlayResponse | null>(null);
   const { drawerChartHeight } = useViewportMetrics();
+
+  useEffect(() => {
+    setShowAnchors(false);
+    setOverlayAnchor(null);
+    setOverlayData(null);
+  }, [tsCode, tradeDate]);
+
+  useEffect(() => {
+    if (!tsCode || !overlayAnchor || !tradeDate) {
+      setOverlayData(null);
+      return;
+    }
+    let alive = true;
+    api
+      .getAnchorOverlay(tsCode, overlayAnchor.ts_code, tradeDate)
+      .then((res) => {
+        if (alive) setOverlayData(res);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [tsCode, overlayAnchor, tradeDate]);
 
   const currentIdx = tsCode ? queue.findIndex((q) => q.ts_code === tsCode) : -1;
 
@@ -348,20 +379,46 @@ export const QuickChartDrawer: React.FC<QuickChartDrawerProps> = ({
           )}
         </div>
 
-        {spoilerFree && nextDate && (
+        <div className="flex items-center gap-1.5">
           <button
-            onClick={onStepNextDay}
-            className="flex items-center gap-1 px-2 py-1 rounded bg-amber-500/20 text-amber-200 border border-amber-500/40 text-[11px]"
+            onClick={() => setShowAnchors((v) => !v)}
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-semibold transition ${
+              showAnchors
+                ? 'bg-purple-500/20 text-purple-200 border-purple-500/50'
+                : 'bg-terminal-bg text-slate-300 border-terminal-border hover:border-purple-500/45 hover:text-purple-200'
+            }`}
+            title="展开/折叠该股五角色锚定联防栏（支持双股分时叠画）"
           >
-            <FastForward className="w-3 h-3" /> 推进 +1日
+            <Link2 className="w-3 h-3 text-purple-400" />
+            <span>{showAnchors ? '收起锚定' : '锚定联防'}</span>
           </button>
-        )}
+
+          {spoilerFree && nextDate && (
+            <button
+              onClick={onStepNextDay}
+              className="flex items-center gap-1 px-2 py-1 rounded bg-amber-500/20 text-amber-200 border border-amber-500/40 text-[11px]"
+            >
+              <FastForward className="w-3 h-3" /> 推进 +1日
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
+        {overlayAnchor && period === 'intraday' && (
+          <div className="px-2.5 py-1 rounded-lg bg-purple-500/15 border border-purple-500/40 flex items-center justify-between text-[11px] text-purple-200">
+            <span>
+              分时叠画对比中：<b>{overlayAnchor.role_icon} {overlayAnchor.name}</b> ({overlayAnchor.ts_code.slice(0, 6)})
+              {overlayData?.anchor_first_seal ? ` · ${overlayData.anchor_first_seal}封板` : ''}
+            </span>
+            <button onClick={() => setOverlayAnchor(null)} className="text-purple-300 hover:text-white">
+              取消叠画
+            </button>
+          </div>
+        )}
         {period === 'intraday' ? (
-          <IntradayChartCanvas mode="intraday" intraday={intraday} height={drawerChartHeight} />
+          <IntradayChartCanvas mode="intraday" intraday={intraday} overlay={overlayData} height={drawerChartHeight} />
         ) : period === '5min' || period === '15min' ? (
           <IntradayChartCanvas mode="minute" minuteData={minuteData} height={drawerChartHeight} />
         ) : loading && !bundle ? (
@@ -384,6 +441,23 @@ export const QuickChartDrawer: React.FC<QuickChartDrawerProps> = ({
               height={drawerChartHeight}
             />
           )
+        )}
+
+        {/* P2 Collapsible 5-Role Anchor Linkage Panel */}
+        {showAnchors && tsCode && (
+          <div className="max-h-72">
+            <AnchorLinkagePanel
+              tsCode={tsCode}
+              tradeDate={tradeDate}
+              compact
+              activeOverlayCode={overlayAnchor?.ts_code || null}
+              onToggleOverlay={(anch) => {
+                setOverlayAnchor(anch);
+                if (anch && period !== 'intraday') setPeriod('intraday');
+              }}
+              onSelectStock={(code) => onSelectStock(code)}
+            />
+          </div>
         )}
 
         {/* Clickable Concepts Bar -> Reverse-lookup all stocks in that concept */}
@@ -554,9 +628,15 @@ export const QuickChartDrawer: React.FC<QuickChartDrawerProps> = ({
                         <span className={`px-1 rounded border text-[10px] shrink-0 ${seal.cls}`}>{seal.label}</span>
                         <span className="text-slate-200 truncate">{g.reason}</span>
                       </div>
-                      <span className="font-mono text-[11px] text-slate-400 shrink-0">
-                        封 {fmtSealWan(g.seal_amount)}
-                      </span>
+                      <div className="font-mono text-[11px] text-slate-400 shrink-0 flex items-center gap-2">
+                        <span>封 {fmtSealWan(g.seal_amount)}</span>
+                        {g.lu_limit_order != null && g.lu_limit_order > 0 && (
+                          <span className="text-red-300">高封 {fmtSealWan(g.lu_limit_order)}</span>
+                        )}
+                        {g.board_turnover_amount != null && g.board_turnover_amount > 0 && (
+                          <span className="text-cyan-300">板上 {fmtSealWan(g.board_turnover_amount)}</span>
+                        )}
+                      </div>
                     </div>
                   );
                 })}

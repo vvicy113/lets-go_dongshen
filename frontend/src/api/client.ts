@@ -1,11 +1,14 @@
 import type {
+  AnchorOverlayResponse,
   BrokenTrackerResponse,
+  CombatCockpitResponse,
   ConceptMembersResponse,
   ConceptPeriodZtResponse,
   ConceptTagItem,
   DailyOverview,
   DailyReviewData,
   DataCoverage,
+  DataHealthMatrixResponse,
   DatesResponse,
   ExtractedStock,
   IntradayResponse,
@@ -13,14 +16,21 @@ import type {
   LadderResponse,
   LiveQuote5Level,
   LiveZtLadderResponse,
+  MarketRegimeResponse,
   MarketSessionInfo,
   MinuteBarsResponse,
+  NormalBacktestResponse,
+  NormalDashboardState,
+  NormalPatternConfig,
+  NormalWindowStatus,
+  RegimeBriefResponse,
   SearchStockItem,
   SentimentPoint,
   SpecialBacktestResponse,
   SpecialDashboardState,
   SpecialPatternConfig,
   SpecialWindowStatus,
+  StockAnchorsResponse,
   StockChartBundle,
   StockDragonTigerItem,
   ThemeStrengthResponse,
@@ -444,11 +454,104 @@ export const api = {
     if (endDate) params.set('end_date', endDate);
     return getJson<SpecialBacktestResponse>(`/api/special/backtest?${params.toString()}`);
   },
+
+  // === Pattern Hunter: Normal & SSN ===
+  getNormalState: (tradeDate?: string, forceScan = false) => {
+    const params = new URLSearchParams();
+    if (tradeDate) params.set('trade_date', tradeDate);
+    if (forceScan) params.set('force_scan', 'true');
+    const qs = params.toString();
+    return getJson<NormalDashboardState>(`/api/normal/state${qs ? `?${qs}` : ''}`);
+  },
+  getNormalWindow: () => getJson<NormalWindowStatus>('/api/normal/window'),
+  triggerNormalScan: (tradeDate?: string) =>
+    sendJson<NormalDashboardState>(
+      `/api/normal/scan${tradeDate ? `?trade_date=${encodeURIComponent(tradeDate)}` : ''}`,
+      'POST',
+    ),
+  saveNormalConfig: (payload: Partial<NormalPatternConfig>) =>
+    sendJson<{ ok: boolean; config: NormalPatternConfig; state: NormalDashboardState }>(
+      '/api/normal/config',
+      'POST',
+      payload,
+    ),
+  triggerNormalRollover: (force = false) =>
+    sendJson<any>(`/api/normal/rollover?force=${force}`, 'POST'),
+  triggerSsnClean: () => sendJson<any>('/api/normal/ssn/clean', 'POST'),
+  normalItemAction: (action: 'move_to_ssn' | 'mute_normal' | 'remove_ssn', tsCode: string) =>
+    sendJson<{ ok: boolean }>('/api/normal/action', 'POST', { action, ts_code: tsCode }),
+  getNormalBacktest: (endDate?: string, days = 20) => {
+    const params = new URLSearchParams({ days: String(days) });
+    if (endDate) params.set('end_date', endDate);
+    return getJson<NormalBacktestResponse>(`/api/normal/backtest?${params.toString()}`);
+  },
   getPaperSummary: (currentDate = '') =>
     getJson<any>(`/api/execution/paper/summary?current_date=${encodeURIComponent(currentDate)}`),
   placePaperOrder: (payload: Record<string, unknown>) => sendJson<any>('/api/execution/paper/order', 'POST', payload),
   resetPaperAccount: (initialCash = 1000000) =>
     sendJson<any>('/api/execution/paper/reset', 'POST', { initial_cash: initialCash }),
+
+  // === V3 P0: Data Health Matrix ===
+  getHealthMatrix: (days = 5) => getJson<DataHealthMatrixResponse>(`/api/system/health-matrix?days=${days}`),
+  triggerBackfillRecent: (days = 3) =>
+    sendJson<{ job_id: number; status: string }>('/api/system/backfill-recent', 'POST', { days }),
+
+  // === V3 P1: Real-Time Market Regime & AI Brief ===
+  getRegimeLive: (tradeDate?: string, live?: boolean) => {
+    const params = new URLSearchParams();
+    if (tradeDate) params.set('trade_date', tradeDate);
+    if (live !== undefined) params.set('live', String(live));
+    const qs = params.toString();
+    return getJson<MarketRegimeResponse>(`/api/regime/live${qs ? `?${qs}` : ''}`);
+  },
+  getRegimeHistory: (days = 20) => getJson<{ days: number; items: Array<any> }>(`/api/regime/history?days=${days}`),
+  getRegimeIntradayCurve: (tradeDate: string) =>
+    getJson<{ trade_date: string; points: Array<any> }>(
+      `/api/regime/intraday-curve?trade_date=${encodeURIComponent(tradeDate)}`,
+    ),
+  generateRegimeBrief: (payload: { trade_date?: string; checkpoint?: string; use_llm?: boolean }) =>
+    sendJson<RegimeBriefResponse>('/api/regime/brief', 'POST', payload),
+
+  // === V3 P2: Five-Role Stock Anchor Graph & Intraday Overlay ===
+  getStockAnchors: (tsCode: string, tradeDate?: string, refresh = false) => {
+    const params = new URLSearchParams();
+    if (tradeDate) params.set('trade_date', tradeDate);
+    if (refresh) params.set('refresh', 'true');
+    const qs = params.toString();
+    return getJson<StockAnchorsResponse>(`/api/anchors/${encodeURIComponent(tsCode)}${qs ? `?${qs}` : ''}`);
+  },
+  getAnchorOverlay: (tsCode: string, anchorCode: string, tradeDate: string) => {
+    const params = new URLSearchParams({ anchor_code: anchorCode, trade_date: tradeDate });
+    return getJson<AnchorOverlayResponse>(`/api/anchors/${encodeURIComponent(tsCode)}/overlay?${params.toString()}`);
+  },
+  setAnchorOverride: (payload: {
+    ts_code: string;
+    anchor_code: string;
+    action: 'pin' | 'mute' | 'clear';
+    custom_role?: string;
+    remark?: string;
+  }) => sendJson<{ ok: boolean }>('/api/anchors/override', 'POST', payload),
+
+  // === V3 P3: Holding Risk Cockpit & Scenario Plans ===
+  getCombatCockpit: (tradeDate?: string) =>
+    getJson<CombatCockpitResponse>(`/api/combat/cockpit${tradeDate ? `?trade_date=${encodeURIComponent(tradeDate)}` : ''}`),
+  upsertActivePosition: (payload: {
+    ts_code: string;
+    cost_price: number;
+    position_pct: number;
+    shares?: number;
+    buy_date?: string;
+    thesis?: string;
+  }) => sendJson<{ ok: boolean; position: any }>('/api/combat/positions', 'POST', payload),
+  closeActivePosition: (tsCode: string) =>
+    sendJson<{ ok: boolean }>(`/api/combat/positions/${encodeURIComponent(tsCode)}`, 'DELETE'),
+  generateScenarioPlan: (payload: {
+    ts_code: string;
+    trade_date?: string;
+    role_type?: 'holding' | 'watch';
+    use_llm?: boolean;
+  }) => sendJson<any>('/api/combat/plans/generate', 'POST', payload),
+  archiveCombatPlan: (planId: number) => sendJson<{ ok: boolean }>(`/api/combat/plans/${planId}`, 'DELETE'),
 
   // === System & Data Pipelines ===
   getCoverage: () => getJson<DataCoverage>('/api/system/coverage'),

@@ -548,28 +548,60 @@ export const KlineChartCanvas: React.FC<KlineChartCanvasProps> = ({
         </div>
       )}
 
-      {/* Hovered Limit-Up / Broken-Board Gene Banner */}
-      {activeZt && (
-        <div className="px-3 py-1 bg-amber-500/12 border-b border-amber-500/30 flex items-center justify-between gap-2 text-[11px]">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-200 font-bold font-mono shrink-0">
-              {activeZt.label}
+      {/* Constant-height contextual ZT/ZB Gene Strip (0px layout shift so clicking ZT bars never jumps!) */}
+      <div
+        className={`h-7 px-3 border-b flex items-center justify-between gap-2 text-[11px] overflow-hidden ${
+          activeZt
+            ? 'bg-amber-500/12 border-amber-500/30'
+            : activeZb
+            ? 'bg-amber-500/8 border-amber-500/25'
+            : 'bg-terminal-bg/60 border-terminal-border/50'
+        }`}
+      >
+        {activeZt ? (
+          <>
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-200 font-bold font-mono shrink-0">
+                {activeZt.label}
+              </span>
+              <span className="text-amber-100 truncate">{activeZt.reason}</span>
+            </div>
+            <div className="font-mono text-amber-200/90 shrink-0 flex items-center gap-2 whitespace-nowrap">
+              <span>
+                首封 {activeZt.first_seal_hhmm || '--'} · {activeZt.open_times}开
+              </span>
+              <span>封 {fmtSealWan(activeZt.seal_amount)}</span>
+              {activeZt.lu_limit_order != null && activeZt.lu_limit_order > 0 && (
+                <span className="text-red-300 font-semibold">
+                  最高封 {fmtSealWan(activeZt.lu_limit_order)}
+                </span>
+              )}
+              {activeZt.board_turnover_amount != null && activeZt.board_turnover_amount > 0 && (
+                <span className="text-cyan-300">
+                  板上 {fmtSealWan(activeZt.board_turnover_amount)}
+                </span>
+              )}
+            </div>
+          </>
+        ) : activeZb ? (
+          <>
+            <span className="text-amber-300 font-mono truncate">
+              ⚡ 炸板日：收 {fmtPct(activeZb.pct_chg)} · 回落{' '}
+              {activeZb.drawdown != null ? `${activeZb.drawdown.toFixed(1)}%` : '--'} · {activeZb.open_times}次开板
             </span>
-            <span className="text-amber-100 truncate">{activeZt.reason}</span>
+            {activeZb.open_time && (
+              <span className="text-slate-400 font-mono shrink-0">炸板时间 {activeZb.open_time}</span>
+            )}
+          </>
+        ) : (
+          <div className="flex items-center justify-between w-full text-[10px] text-slate-500">
+            <span className="truncate">点击任意 K 线柱切换右侧历史分时 · 悬停涨停/炸板柱查看封单与板上成交</span>
+            {selectedIntradayDate && (
+              <span className="font-mono text-slate-400 shrink-0">当前分时日 {selectedIntradayDate}</span>
+            )}
           </div>
-          <div className="font-mono text-amber-200/80 shrink-0">
-            首封 {activeZt.first_seal_hhmm} · {activeZt.open_times}开 · 封 {fmtSealWan(activeZt.seal_amount)}
-          </div>
-        </div>
-      )}
-      {!activeZt && activeZb && (
-        <div className="px-3 py-1 bg-amber-500/8 border-b border-amber-500/25 flex items-center justify-between gap-2 text-[11px] font-mono">
-          <span className="text-amber-300">
-            ⚡ 炸板日：收 {fmtPct(activeZb.pct_chg)} · 回落 {activeZb.drawdown != null ? `${activeZb.drawdown.toFixed(1)}%` : '--'} · {activeZb.open_times}次开板
-          </span>
-          {activeZb.open_time && <span className="text-slate-400">炸板时间 {activeZb.open_time}</span>}
-        </div>
-      )}
+        )}
+      </div>
 
       <div className="relative w-full">
         <div ref={chartContainerRef} className="w-full" />

@@ -23,6 +23,7 @@ from backend.core.concept_repo import is_noise_concept, split_concept_text
 from backend.core.feed.tencent_feed import fetch_tencent_batch
 from backend.core.live_market import _estimate_volume_progress_ratio, get_market_session_info
 from backend.core.stock_utils import extract_reason_themes
+from backend.core.zt_metrics import compute_zt_derived_metrics
 
 PATTERN_ID = "zt_shrink_doji"
 CONFIG_SETTING_KEY = "special_pattern_config_v1"
@@ -383,7 +384,28 @@ def evaluate_doji_candidate(
     elif days_after_peak == 1:
         score += 2.0
 
-    score = round(min(99.0, score), 1)
+    # Prior ZT board quality metrics (最大封单 / 收盘封单 / 留存率 / 板上成交额)
+    zt_turn_wan = zt_info.get("zt_turnover_amount")
+    if not zt_turn_wan and zt_bar.get("amount"):
+        zt_turn_wan = round(float(zt_bar["amount"]) / 1e4, 2)
+    zt_derived = compute_zt_derived_metrics(
+        seal_amount=zt_info.get("zt_seal_amount"),
+        max_seal_amount=zt_info.get("zt_lu_limit_order"),
+        turnover_amount=zt_turn_wan,
+        board_turnover_amount=zt_info.get("zt_board_turnover_amount"),
+        post_seal_turnover_amount=zt_info.get("zt_post_seal_turnover_amount"),
+        circ_mv=zt_info.get("circ_mv"),
+        free_float=zt_info.get("zt_free_float"),
+        open_times=int(zt_info.get("zt_open_times") or 0),
+        seal_style=str(zt_info.get("zt_seal_style") or ""),
+    )
+    zt_qtag = zt_derived.get("zt_quality_tag") or ""
+    if zt_qtag in ("巨单强封", "强封锁筹"):
+        score += 5.0
+    elif zt_qtag in ("撤单漏单", "放量烂板"):
+        score -= 5.0
+
+    score = round(max(10.0, min(99.0, score)), 1)
     grade = "S" if score >= 78 else ("A" if score >= 62 else "B")
 
     # Inline volume sparkline from peak day -> today
@@ -449,6 +471,21 @@ def evaluate_doji_candidate(
         "pattern_grade": grade,
         "vol_sparkline": sparkline,
         "is_live": is_live_bar,
+        "zt_seal_amount": zt_info.get("zt_seal_amount"),
+        "zt_max_seal_amount": zt_derived.get("lu_limit_order"),
+        "zt_seal_retain_pct": zt_derived.get("seal_retain_ratio"),
+        "zt_turnover_wan": zt_turn_wan,
+        "zt_turnover_yi": round(float(zt_turn_wan) / 1e4, 2) if zt_turn_wan else None,
+        "zt_board_turnover_wan": zt_derived.get("board_turnover_amount"),
+        "zt_board_turnover_yi": round(float(zt_derived["board_turnover_amount"]) / 1e4, 2) if zt_derived.get("board_turnover_amount") else None,
+        "zt_board_turnover_pct": zt_derived.get("board_turnover_ratio"),
+        "zt_post_seal_turnover_wan": zt_derived.get("post_seal_turnover_amount"),
+        "zt_seal_to_turnover": zt_derived.get("seal_to_turnover"),
+        "zt_seal_to_float_pct": zt_derived.get("seal_to_float_pct"),
+        "zt_open_times": int(zt_info.get("zt_open_times") or 0),
+        "zt_first_seal_hhmm": zt_info.get("zt_first_seal_hhmm") or "",
+        "zt_seal_style": zt_info.get("zt_seal_style") or "",
+        "zt_quality_tag": zt_qtag,
     }
 
 
@@ -507,10 +544,13 @@ def scan_special_candidates(
     codes = list(zt_map.keys())
     c_ph = ",".join("?" for _ in codes)
 
-    # Pull latest ZT reason & concepts per candidate
+    # Pull latest ZT reason, concepts & seal/board-turnover quality metrics per candidate
     for lr in conn.execute(
         f"""
-        SELECT ts_code, trade_date, reason, kpl_theme
+        SELECT ts_code, trade_date, reason, kpl_theme,
+               seal_amount, lu_limit_order, turnover_amount, board_turnover_amount,
+               post_seal_turnover_amount, seal_retain_ratio, free_float,
+               open_times, first_seal_time, seal_style
         FROM limit_up_records
         WHERE trade_date IN ({d_ph}) AND ts_code IN ({c_ph})
         ORDER BY trade_date DESC
@@ -518,10 +558,20 @@ def scan_special_candidates(
         [*zt_dates, *codes],
     ).fetchall():
         ent = zt_map.get(lr["ts_code"])
-        if ent and not ent.get("reason"):
+        if ent and not ent.get("_zt_detail_loaded"):
+            ent["_zt_detail_loaded"] = True
             ent["reason"] = lr["reason"] or lr["kpl_theme"] or ""
             tags = [t for t in extract_reason_themes(lr["reason"] or "") + split_concept_text(lr["kpl_theme"] or "") if not is_noise_concept(t)]
             ent["concepts"] = list(dict.fromkeys(tags))[:3]
+            ent["zt_seal_amount"] = lr["seal_amount"]
+            ent["zt_lu_limit_order"] = lr["lu_limit_order"]
+            ent["zt_turnover_amount"] = lr["turnover_amount"]
+            ent["zt_board_turnover_amount"] = lr["board_turnover_amount"]
+            ent["zt_post_seal_turnover_amount"] = lr["post_seal_turnover_amount"]
+            ent["zt_free_float"] = lr["free_float"]
+            ent["zt_open_times"] = lr["open_times"]
+            ent["zt_first_seal_hhmm"] = (lr["first_seal_time"] or "").split(" ")[-1][:5]
+            ent["zt_seal_style"] = lr["seal_style"] or ""
 
     # Pull historical daily bars across cal_dates
     b_ph = ",".join("?" for _ in cal_dates)
@@ -655,6 +705,21 @@ def persist_special_scan(
             "circ_mv": m["circ_mv"],
             "ma5": m["ma5"],
             "ma10": m["ma10"],
+            "zt_seal_amount": m.get("zt_seal_amount"),
+            "zt_max_seal_amount": m.get("zt_max_seal_amount"),
+            "zt_seal_retain_pct": m.get("zt_seal_retain_pct"),
+            "zt_turnover_wan": m.get("zt_turnover_wan"),
+            "zt_turnover_yi": m.get("zt_turnover_yi"),
+            "zt_board_turnover_wan": m.get("zt_board_turnover_wan"),
+            "zt_board_turnover_yi": m.get("zt_board_turnover_yi"),
+            "zt_board_turnover_pct": m.get("zt_board_turnover_pct"),
+            "zt_post_seal_turnover_wan": m.get("zt_post_seal_turnover_wan"),
+            "zt_seal_to_turnover": m.get("zt_seal_to_turnover"),
+            "zt_seal_to_float_pct": m.get("zt_seal_to_float_pct"),
+            "zt_open_times": m.get("zt_open_times"),
+            "zt_first_seal_hhmm": m.get("zt_first_seal_hhmm"),
+            "zt_seal_style": m.get("zt_seal_style"),
+            "zt_quality_tag": m.get("zt_quality_tag"),
         }
         if not ex or ex["latest_special_date"] != td:
             added_cnt += 1
@@ -1405,11 +1470,68 @@ def get_special_dashboard_state(
         )
     )
 
-    # Recent audit log
+    # Hydrate latest limit-up seal / max-seal / board-turnover metrics on ALL Special, Detached & SSP items
+    # (so existing persisted entries immediately reflect backfilled max-seal & board-turnover data!)
+    all_hydrate = special_items + detached_items + ssp_items
+    pair_keys = list({(x["ts_code"], x["last_zt_date"]) for x in all_hydrate if x.get("ts_code") and x.get("last_zt_date")})
+    if pair_keys:
+        z_codes = list({c for c, _ in pair_keys})
+        z_dates = list({d for _, d in pair_keys})
+        c_ph = ",".join("?" for _ in z_codes)
+        d_ph = ",".join("?" for _ in z_dates)
+        zt_lookup: Dict[Tuple[str, str], dict] = {}
+        for zr in conn.execute(
+            f"""
+            SELECT r.ts_code, r.trade_date, r.seal_amount, r.lu_limit_order,
+                   COALESCE(NULLIF(r.turnover_amount, 0), ROUND(b.amount / 10000.0, 2)) AS turnover_amount,
+                   r.board_turnover_amount, r.post_seal_turnover_amount,
+                   r.free_float, r.circ_mv, r.open_times, r.first_seal_time, r.seal_style
+            FROM limit_up_records r
+            LEFT JOIN daily_bars b ON r.ts_code = b.ts_code AND r.trade_date = b.trade_date
+            WHERE r.ts_code IN ({c_ph}) AND r.trade_date IN ({d_ph})
+            """,
+            [*z_codes, *z_dates],
+        ).fetchall():
+            zt_lookup[(zr["ts_code"], zr["trade_date"])] = dict(zr)
+
+        for item in all_hydrate:
+            zr = zt_lookup.get((item.get("ts_code", ""), item.get("last_zt_date", "")))
+            if not zr:
+                continue
+            dm = compute_zt_derived_metrics(
+                seal_amount=zr.get("seal_amount"),
+                max_seal_amount=zr.get("lu_limit_order"),
+                turnover_amount=zr.get("turnover_amount"),
+                board_turnover_amount=zr.get("board_turnover_amount"),
+                post_seal_turnover_amount=zr.get("post_seal_turnover_amount"),
+                circ_mv=zr.get("circ_mv") or item.get("circ_mv"),
+                free_float=zr.get("free_float"),
+                open_times=int(zr.get("open_times") or 0),
+                seal_style=str(zr.get("seal_style") or ""),
+            )
+            t_wan = zr.get("turnover_amount")
+            b_wan = dm.get("board_turnover_amount")
+            item["zt_seal_amount"] = zr.get("seal_amount")
+            item["zt_max_seal_amount"] = dm.get("lu_limit_order")
+            item["zt_seal_retain_pct"] = dm.get("seal_retain_ratio")
+            item["zt_turnover_wan"] = t_wan
+            item["zt_turnover_yi"] = round(float(t_wan) / 1e4, 2) if t_wan else None
+            item["zt_board_turnover_wan"] = b_wan
+            item["zt_board_turnover_yi"] = round(float(b_wan) / 1e4, 2) if b_wan else None
+            item["zt_board_turnover_pct"] = dm.get("board_turnover_ratio")
+            item["zt_post_seal_turnover_wan"] = dm.get("post_seal_turnover_amount")
+            item["zt_seal_to_turnover"] = dm.get("seal_to_turnover")
+            item["zt_seal_to_float_pct"] = dm.get("seal_to_float_pct")
+            item["zt_open_times"] = int(zr.get("open_times") or 0)
+            item["zt_first_seal_hhmm"] = (zr.get("first_seal_time") or "").split(" ")[-1][:5]
+            item["zt_seal_style"] = zr.get("seal_style") or ""
+            item["zt_quality_tag"] = dm.get("zt_quality_tag") or ""
+
+    # Recent audit log (Special/SSP suite only)
     audit_rows = [
         dict(r)
         for r in conn.execute(
-            "SELECT * FROM special_pool_audit_log ORDER BY id DESC LIMIT 60"
+            "SELECT * FROM special_pool_audit_log WHERE COALESCE(suite, 'special') = 'special' ORDER BY id DESC LIMIT 60"
         ).fetchall()
     ]
 

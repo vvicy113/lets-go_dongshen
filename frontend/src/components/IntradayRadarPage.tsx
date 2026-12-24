@@ -15,6 +15,8 @@ import {
 import { api } from '../api/client';
 import type { QueueItem, WatchlistGroup } from '../types/market';
 import { fmtPct, pctColorClass } from '../utils/format';
+import { HoldingRiskCockpit } from './HoldingRiskCockpit';
+import { MarketRegimeBar } from './MarketRegimeBar';
 
 const ALERT_TYPE_LABELS: Record<string, string> = {
   hit_limit_up: '封板',
@@ -24,6 +26,12 @@ const ALERT_TYPE_LABELS: Record<string, string> = {
   nuclear_drop: '核按钮',
   auction_surge: '竞价爆量',
   auction_cancel: '竞价撤单',
+  regime_shift: '周期切换',
+  high_board_break: '高标炸板',
+  broken_rate_spike: '炸板飙升',
+  anchor_nuclear: '锚定核按钮',
+  anchor_break: '锚定炸板',
+  anchor_surge: '锚定脉冲',
 };
 
 const ALERT_TYPE_STYLES: Record<string, string> = {
@@ -34,6 +42,12 @@ const ALERT_TYPE_STYLES: Record<string, string> = {
   nuclear_drop: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
   auction_surge: 'border-yellow-500/40 bg-yellow-500/15 text-yellow-300',
   auction_cancel: 'border-sky-500/40 bg-sky-500/15 text-sky-300',
+  regime_shift: 'border-cyan-500/45 bg-cyan-500/20 text-cyan-200',
+  high_board_break: 'border-rose-500/45 bg-rose-500/20 text-rose-200',
+  broken_rate_spike: 'border-orange-500/45 bg-orange-500/20 text-orange-200',
+  anchor_nuclear: 'border-rose-500/55 bg-rose-500/25 text-rose-100',
+  anchor_break: 'border-amber-500/50 bg-amber-500/20 text-amber-200',
+  anchor_surge: 'border-purple-500/50 bg-purple-500/20 text-purple-200',
 };
 
 const GROUP_TYPE_LABELS: Record<string, string> = {
@@ -503,7 +517,7 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
             盘中作战终端 & 09:25 竞价异动雷达
           </h1>
           <p className="text-xs text-slate-400 mt-0.5">
-            腾讯极速直连 + 全市场异动新星动态发现 + 买一封单骤降/9:20撤单/20cm炸板实时报警 + 昨日预案置顶执行
+            实时情绪周期总控 + 持仓风控分情景计划 + 五角色锚定联防预警 + 腾讯极速直连
           </p>
         </div>
 
@@ -569,6 +583,19 @@ export const IntradayRadarPage: React.FC<IntradayRadarPageProps> = ({
           </button>
         </div>
       </div>
+
+      {/* V3 P1: Real-Time Market Regime & Sentiment Cycle Control Bar */}
+      <MarketRegimeBar
+        tradeDate={tradeDate}
+        isLive={isLiveSession}
+        onOpenStock={(code, nm) => onOpenStock(code, [{ ts_code: code, name: nm || code }], nm || code)}
+      />
+
+      {/* V3 P3: Active Holding Risk Cockpit & Structured Scenario Plans */}
+      <HoldingRiskCockpit
+        tradeDate={tradeDate}
+        onOpenStock={(code, nm) => onOpenStock(code, [{ ts_code: code, name: nm || code }], nm || code)}
+      />
 
       {/* Group Focus: watch one watchlist / concept / auto group in isolation */}
       {sortedGroups.length > 0 && (

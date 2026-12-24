@@ -169,9 +169,13 @@ def fetch_live_zt_ladder(
                 if cn not in concepts_by_code[r["ts_code"]]:
                     concepts_by_code[r["ts_code"]].append(cn)
 
-        # If DB already has records for `qdate_iso`, enrich reason/auction_pct/popularity_rank
+        # If DB already has records for `qdate_iso`, enrich reason/auction_pct/popularity_rank/max_seal/board_turnover
         for r in conn.execute(
-            f"SELECT ts_code, reason, auction_pct, popularity_rank, seal_style, kpl_theme FROM limit_up_records WHERE trade_date = ? AND ts_code IN ({ph})",
+            f"""
+            SELECT ts_code, reason, auction_pct, popularity_rank, seal_style, kpl_theme,
+                   lu_limit_order, board_turnover_amount, post_seal_turnover_amount, free_float
+            FROM limit_up_records WHERE trade_date = ? AND ts_code IN ({ph})
+            """,
             [qdate_iso, *all_codes],
         ).fetchall():
             db_lu_map[r["ts_code"]] = dict(r)
@@ -198,7 +202,14 @@ def fetch_live_zt_ladder(
                 seen_c.add(c)
                 concept_heat[c] += 1
 
-    # Transform ZT pool into Ladder items
+    # Transform ZT pool into Ladder items (tracking intraday peak seal)
+    from backend.core.zt_metrics import compute_zt_derived_metrics, record_live_peak_seals
+
+    peak_seal_map = record_live_peak_seals(
+        conn,
+        qdate_iso,
+        {_em_code_to_ts(r.get("c"), r.get("m")): round(float(r.get("fund") or 0) / 1e4, 1) for r in zt_raw if r.get("c")},
+    )
     tiers_map: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
     flat_items: List[Dict[str, Any]] = []
 
@@ -258,6 +269,26 @@ def fetch_live_zt_ladder(
             except Exception:
                 reg = None
 
+        peak_cand = max(
+            float(peak_seal_map.get(ts_code) or 0.0),
+            float(db_lu.get("lu_limit_order") or 0.0),
+            seal_wan,
+        )
+        board_amt_cand = db_lu.get("board_turnover_amount")
+        if board_amt_cand is None and seal_style == "yizi" and amt_wan > 0:
+            board_amt_cand = amt_wan
+        derived_m = compute_zt_derived_metrics(
+            seal_amount=seal_wan,
+            max_seal_amount=peak_cand if peak_cand > 0 else None,
+            turnover_amount=amt_wan,
+            board_turnover_amount=board_amt_cand,
+            post_seal_turnover_amount=db_lu.get("post_seal_turnover_amount"),
+            circ_mv=circ_mv,
+            free_float=db_lu.get("free_float"),
+            open_times=open_times,
+            seal_style=seal_style,
+        )
+
         item = {
             "ts_code": ts_code,
             "name": name,
@@ -279,6 +310,7 @@ def fetch_live_zt_ladder(
             "turnover_amount": amt_wan,
             "turnover_rate": turnover,
             "circ_mv": circ_mv,
+            "free_float": db_lu.get("free_float"),
             "auction_pct": db_lu.get("auction_pct"),
             "auction_amount": None,
             "activity_score": None,
@@ -289,6 +321,7 @@ def fetch_live_zt_ladder(
             "regulatory": reg,
             "kpl_status": f"{lb}连板" if lb >= 2 else "首板",
             "kpl_theme": "、".join(kpl_c[:3]),
+            **derived_m,
         }
         flat_items.append(item)
 
@@ -296,6 +329,10 @@ def fetch_live_zt_ladder(
     def _sort_key(x: Dict[str, Any]):
         if sort_by == "seal_amount":
             return (-x["lianban_days"], -(x["seal_amount"] or 0.0))
+        if sort_by == "max_seal_amount":
+            return (-x["lianban_days"], -(x.get("lu_limit_order") or x["seal_amount"] or 0.0))
+        if sort_by == "board_turnover":
+            return (-x["lianban_days"], -(x.get("board_turnover_amount") or 0.0), -(x["turnover_amount"] or 0.0))
         if sort_by == "turnover_amount":
             return (-x["lianban_days"], -(x["turnover_amount"] or 0.0))
         if sort_by == "popularity_rank":

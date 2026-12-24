@@ -319,7 +319,24 @@ def _build_live_bundle(conn: sqlite3.Connection, trade_date: str) -> Dict[str, A
             if len(logic_map[r["ts_code"]]) < 3:
                 logic_map[r["ts_code"]].append(r["concept_name"])
 
-    # 3. Parse LIVE ZT pool -> LimitUpStock[]
+    # 3. Parse LIVE ZT pool -> LimitUpStock[] (tracking intraday peak seal + DB board turnover!)
+    from backend.core.zt_metrics import compute_zt_derived_metrics, record_live_peak_seals
+
+    live_seal_map = {
+        _em_ts_code(it.get("c"), it.get("m")): round(float(it.get("fund") or 0.0) / 1e4, 2)
+        for it in raw["zt_pool"]
+        if it.get("c")
+    }
+    peak_seal_map = record_live_peak_seals(conn, trade_date, live_seal_map)
+    db_today_metrics: Dict[str, dict] = {}
+    if zt_codes_raw:
+        ph_zt = ",".join("?" for _ in zt_codes_raw)
+        for r in conn.execute(
+            f"SELECT ts_code, lu_limit_order, board_turnover_amount, post_seal_turnover_amount, free_float FROM limit_up_records WHERE trade_date=? AND ts_code IN ({ph_zt})",
+            [trade_date, *zt_codes_raw],
+        ).fetchall():
+            db_today_metrics[r["ts_code"]] = dict(r)
+
     live_zt_items: List[Dict[str, Any]] = []
     today_non_st_zt_set = set()
     zt_st_count = 0
@@ -379,6 +396,27 @@ def _build_live_bundle(conn: sqlite3.Connection, trade_date: str) -> Dict[str, A
             # Base regulatory calc on prev_date + live pct approximation
             reg = calc_regulatory_status(conn, ts_code, prev_date or trade_date, board_type)
 
+        db_m = db_today_metrics.get(ts_code) or {}
+        peak_cand = max(
+            float(peak_seal_map.get(ts_code) or 0.0),
+            float(db_m.get("lu_limit_order") or 0.0),
+            fund_wan,
+        )
+        board_amt_cand = db_m.get("board_turnover_amount")
+        if board_amt_cand is None and seal_style == "yizi" and amt_wan > 0:
+            board_amt_cand = amt_wan
+        derived_m = compute_zt_derived_metrics(
+            seal_amount=fund_wan,
+            max_seal_amount=peak_cand if peak_cand > 0 else None,
+            turnover_amount=amt_wan,
+            board_turnover_amount=board_amt_cand,
+            post_seal_turnover_amount=db_m.get("post_seal_turnover_amount"),
+            circ_mv=circ_mv,
+            free_float=db_m.get("free_float"),
+            open_times=zbc,
+            seal_style=seal_style,
+        )
+
         live_zt_items.append(
             {
                 "trade_date": trade_date,
@@ -400,6 +438,7 @@ def _build_live_bundle(conn: sqlite3.Connection, trade_date: str) -> Dict[str, A
                 "turnover_amount": amt_wan,
                 "turnover_rate": hs,
                 "circ_mv": circ_mv,
+                "free_float": db_m.get("free_float"),
                 "auction_pct": None,
                 "auction_amount": None,
                 "activity_score": basic_map.get(ts_code, {}).get("activity_score"),
@@ -412,6 +451,7 @@ def _build_live_bundle(conn: sqlite3.Connection, trade_date: str) -> Dict[str, A
                 "is_natural_zt": 0 if seal_style == "yizi" else 1,
                 "multi_board_tag": multi_tag,
                 "regulatory": reg,
+                **derived_m,
             }
         )
 
@@ -739,6 +779,10 @@ def build_live_ladder(
 
     if sort_by == "seal_amount":
         items.sort(key=lambda x: (-x["lianban_days"], -(x["seal_amount"] or 0)))
+    elif sort_by == "max_seal_amount":
+        items.sort(key=lambda x: (-x["lianban_days"], -(x.get("lu_limit_order") or x["seal_amount"] or 0)))
+    elif sort_by == "board_turnover":
+        items.sort(key=lambda x: (-x["lianban_days"], -(x.get("board_turnover_amount") or 0), -(x["turnover_amount"] or 0)))
     elif sort_by == "turnover_amount":
         items.sort(key=lambda x: (-x["lianban_days"], -(x["turnover_amount"] or 0)))
     else:
@@ -1028,6 +1072,10 @@ def sync_today_fast_from_eastmoney(conn: sqlite3.Connection, trade_date: str) ->
                     s["kpl_status"],
                     s["kpl_theme"],
                     s["is_natural_zt"],
+                    s.get("lu_limit_order"),
+                    s.get("board_turnover_amount"),
+                    s.get("post_seal_turnover_amount"),
+                    s.get("seal_retain_ratio"),
                 )
             )
             for t in s["reason_themes"]:
@@ -1040,8 +1088,9 @@ def sync_today_fast_from_eastmoney(conn: sqlite3.Connection, trade_date: str) ->
                 trade_date, ts_code, name, lianban_days, industry, reason,
                 first_seal_time, last_seal_time, open_times, seal_amount,
                 close_price, pct_chg, turnover_amount, turnover_rate, circ_mv,
-                board_type, seal_style, is_st, source, kpl_status, kpl_theme, is_natural_zt
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                board_type, seal_style, is_st, source, kpl_status, kpl_theme, is_natural_zt,
+                lu_limit_order, board_turnover_amount, post_seal_turnover_amount, seal_retain_ratio
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             zt_batch,
         )
@@ -1051,6 +1100,26 @@ def sync_today_fast_from_eastmoney(conn: sqlite3.Connection, trade_date: str) ->
                 theme_batch,
             )
         counts["zt_rows"] = len(zt_batch)
+
+    # 4b. Backfill live peak seal / retain ratio into existing limit_up_records if missing
+    if zt_existing > 0 and bundle["zt_items"]:
+        seal_updates = []
+        for s in bundle["zt_items"]:
+            mx = s.get("lu_limit_order")
+            ret = s.get("seal_retain_ratio")
+            if mx is not None or ret is not None:
+                seal_updates.append((mx, ret, s.get("seal_amount"), trade_date, s["ts_code"]))
+        if seal_updates:
+            conn.executemany(
+                """
+                UPDATE limit_up_records
+                SET lu_limit_order = COALESCE(lu_limit_order, ?),
+                    seal_retain_ratio = COALESCE(seal_retain_ratio, ?),
+                    seal_amount = COALESCE(seal_amount, ?)
+                WHERE trade_date = ? AND ts_code = ?
+                """,
+                seal_updates,
+            )
 
     # 5. Free Eastmoney today's LHB (available right after 17:00)
     lhb_json = _direct_get_json(
@@ -1096,25 +1165,95 @@ def sync_today_fast_from_eastmoney(conn: sqlite3.Connection, trade_date: str) ->
         )
         counts["lhb_rows"] = len(lhb_batch)
 
-    # Update market_daily_stats official broken/dt counts for trade_date if row exists
-    if counts["zb_rows"] > 0 or counts["dt_rows"] > 0:
-        row_stat = conn.execute("SELECT zt_count FROM market_daily_stats WHERE trade_date=?", (trade_date,)).fetchone()
-        if row_stat:
-            zt_c = int(row_stat["zt_count"] or 0)
-            zb_c = counts["zb_rows"]
-            br = round(zb_c / (zt_c + zb_c) * 100.0, 2) if (zt_c + zb_c) > 0 else 0.0
-            conn.execute(
-                """
-                UPDATE market_daily_stats
-                SET broken_count = CASE WHEN ? > 0 THEN ? ELSE broken_count END,
-                    broken_rate = CASE WHEN ? > 0 THEN ? ELSE broken_rate END,
-                    dt_count = CASE WHEN ? > 0 THEN ? ELSE dt_count END,
-                    stats_source = 'official_pool',
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE trade_date = ?
-                """,
-                (zb_c, zb_c, zb_c, br, counts["dt_rows"], counts["dt_rows"], trade_date),
-            )
+    # 6. Persist full market_daily_stats fallback (breadth, turnover, ZT/ZB/DT, prev ZT premium)
+    #    so market_daily_stats is NEVER left with zeroed breadth/turnover even before Tushare daily_bars arrives!
+    ov = bundle.get("overview") or {}
+    br_ov = ov.get("breadth") or {}
+    st_ov = ov.get("sentiment") or {}
+    pm_ov = ov.get("promotion") or {}
+    pr_ov = ov.get("prev_zt_performance") or {}
+
+    tot_stk = int(br_ov.get("total_stocks") or 0)
+    up_c = int(br_ov.get("up_count") or 0)
+    dn_c = int(br_ov.get("down_count") or 0)
+    fl_c = int(br_ov.get("flat_count") or 0)
+    up5_c = int(br_ov.get("up_5_count") or 0)
+    dn5_c = int(br_ov.get("down_5_count") or 0)
+    tot_amt = float(ov.get("total_amount_yuan") or 0.0)
+    if tot_amt <= 0:
+        tot_amt = sum(
+            float(idx.get("amount") or 0.0)
+            for idx in (ov.get("indices") or [])
+            if idx.get("ts_code") in ("000001.SH", "399001.SZ", "899050.BJ")
+        )
+
+    zt_c = int(st_ov.get("zt_count") or len(bundle.get("zt_items") or []))
+    nat_zt_c = int(st_ov.get("nat_zt_count") or zt_c)
+    zt_st_c = int(st_ov.get("zt_st_count") or 0)
+    zt_20_c = int(st_ov.get("zt_20cm_count") or 0)
+    yizi_c = int(st_ov.get("yizi_count") or 0)
+    zb_c = counts["zb_rows"] or int(st_ov.get("broken_count") or 0)
+    dt_c = counts["dt_rows"] or int(st_ov.get("dt_count") or 0)
+    br_rate = round(zb_c / (zt_c + zb_c) * 100.0, 2) if (zt_c + zb_c) > 0 else 0.0
+    max_lb = int(st_ov.get("max_board") or 0)
+    lb_cnt = int(st_ov.get("lianban_count") or 0)
+    max_lb_json = json.dumps(st_ov.get("max_board_stocks") or [], ensure_ascii=False)
+
+    p12 = pm_ov.get("p1to2") or {}
+    p23 = pm_ov.get("p2to3") or {}
+    p3p = pm_ov.get("p3plus") or {}
+    np12 = pm_ov.get("nat_p1to2") or {}
+    np23 = pm_ov.get("nat_p2to3") or {}
+
+    if zt_c > 0 or zb_c > 0 or tot_amt > 0:
+        conn.execute(
+            """
+            INSERT INTO market_daily_stats (
+                trade_date, total_stocks, up_count, down_count, flat_count, up_5_count, down_5_count,
+                total_amount, zt_count, zt_st_count, zt_20cm_count, yizi_count,
+                broken_count, broken_rate, dt_count, max_board, max_board_stocks_json, lianban_count,
+                p1to2_num, p1to2_den, p2to3_num, p2to3_den, p3plus_num, p3plus_den,
+                prev_zt_avg_pct, prev_zt_open_avg_pct, prev_zt_red_rate, prev_lb_avg_pct,
+                nat_zt_count, prev_zt_intraday_scissors, nat_p1to2_num, nat_p1to2_den, nat_p2to3_num, nat_p2to3_den,
+                stats_source, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'official_pool', CURRENT_TIMESTAMP)
+            ON CONFLICT(trade_date) DO UPDATE SET
+                total_stocks = CASE WHEN market_daily_stats.total_stocks = 0 THEN excluded.total_stocks ELSE market_daily_stats.total_stocks END,
+                up_count = CASE WHEN market_daily_stats.up_count = 0 AND market_daily_stats.down_count = 0 THEN excluded.up_count ELSE market_daily_stats.up_count END,
+                down_count = CASE WHEN market_daily_stats.up_count = 0 AND market_daily_stats.down_count = 0 THEN excluded.down_count ELSE market_daily_stats.down_count END,
+                flat_count = CASE WHEN market_daily_stats.total_stocks = 0 THEN excluded.flat_count ELSE market_daily_stats.flat_count END,
+                up_5_count = CASE WHEN market_daily_stats.up_5_count = 0 THEN excluded.up_5_count ELSE market_daily_stats.up_5_count END,
+                down_5_count = CASE WHEN market_daily_stats.down_5_count = 0 THEN excluded.down_5_count ELSE market_daily_stats.down_5_count END,
+                total_amount = CASE WHEN market_daily_stats.total_amount <= 0 THEN excluded.total_amount ELSE market_daily_stats.total_amount END,
+                zt_count = CASE WHEN excluded.zt_count > 0 THEN excluded.zt_count ELSE market_daily_stats.zt_count END,
+                nat_zt_count = CASE WHEN excluded.nat_zt_count > 0 THEN excluded.nat_zt_count ELSE market_daily_stats.nat_zt_count END,
+                broken_count = CASE WHEN excluded.broken_count > 0 THEN excluded.broken_count ELSE market_daily_stats.broken_count END,
+                broken_rate = CASE WHEN excluded.broken_count > 0 THEN excluded.broken_rate ELSE market_daily_stats.broken_rate END,
+                dt_count = CASE WHEN excluded.dt_count > 0 THEN excluded.dt_count ELSE market_daily_stats.dt_count END,
+                max_board = CASE WHEN excluded.max_board > 0 THEN excluded.max_board ELSE market_daily_stats.max_board END,
+                max_board_stocks_json = CASE WHEN excluded.max_board > 0 THEN excluded.max_board_stocks_json ELSE market_daily_stats.max_board_stocks_json END,
+                lianban_count = CASE WHEN excluded.lianban_count > 0 THEN excluded.lianban_count ELSE market_daily_stats.lianban_count END,
+                prev_zt_avg_pct = COALESCE(market_daily_stats.prev_zt_avg_pct, excluded.prev_zt_avg_pct),
+                prev_zt_open_avg_pct = COALESCE(market_daily_stats.prev_zt_open_avg_pct, excluded.prev_zt_open_avg_pct),
+                prev_zt_red_rate = COALESCE(market_daily_stats.prev_zt_red_rate, excluded.prev_zt_red_rate),
+                prev_lb_avg_pct = COALESCE(market_daily_stats.prev_lb_avg_pct, excluded.prev_lb_avg_pct),
+                prev_zt_intraday_scissors = COALESCE(market_daily_stats.prev_zt_intraday_scissors, excluded.prev_zt_intraday_scissors),
+                stats_source = 'official_pool',
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                trade_date, tot_stk, up_c, dn_c, fl_c, up5_c, dn5_c,
+                tot_amt, zt_c, zt_st_c, zt_20_c, yizi_c,
+                zb_c, br_rate, dt_c, max_lb, max_lb_json, lb_cnt,
+                int(p12.get("num") or 0), int(p12.get("den") or 0),
+                int(p23.get("num") or 0), int(p23.get("den") or 0),
+                int(p3p.get("num") or 0), int(p3p.get("den") or 0),
+                pr_ov.get("avg_pct"), pr_ov.get("open_avg_pct"), pr_ov.get("red_rate"), pr_ov.get("lb_avg_pct"),
+                nat_zt_c, pr_ov.get("scissors"),
+                int(np12.get("num") or 0), int(np12.get("den") or 0),
+                int(np23.get("num") or 0), int(np23.get("den") or 0),
+            ),
+        )
 
     conn.commit()
     counts["elapsed_seconds"] = round(time.time() - t0, 2)

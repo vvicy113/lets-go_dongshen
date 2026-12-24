@@ -18,6 +18,8 @@ import {
 import { api } from '../api/client';
 import { useViewportMetrics } from '../hooks/useDisplayScale';
 import type {
+  AnchorOverlayResponse,
+  AnchorStockItem,
   IntradayResponse,
   KlineBar,
   LiveQuote5Level,
@@ -33,13 +35,14 @@ import {
   pctColorClass,
   sealStyleMeta,
 } from '../utils/format';
+import { AnchorLinkagePanel } from './AnchorLinkagePanel';
 import { IntradayChartCanvas } from './IntradayChartCanvas';
 import { KlineChartCanvas } from './KlineChartCanvas';
 import { OrderBookPanel } from './OrderBookPanel';
 import { WatchlistAddButton } from './WatchlistAddButton';
 
 type PeriodMode = 'split' | 'daily' | 'intraday' | '5min' | '15min' | '30min' | '60min' | 'weekly' | 'compare';
-type RightTab = 'book' | 'gene' | 'kpl' | 'extra' | 'note';
+type RightTab = 'book' | 'anchors' | 'gene' | 'kpl' | 'extra' | 'note';
 
 function isTradingHoursNow(): boolean {
   const now = new Date();
@@ -100,6 +103,31 @@ export const ChartWorkbench: React.FC<ChartWorkbenchProps> = ({
   const [liveTs, setLiveTs] = useState<string>('');
   const [subMode, setSubMode] = useState<'vol' | 'macd'>('vol');
   const [rightTab, setRightTab] = useState<RightTab>('book');
+  const [overlayAnchor, setOverlayAnchor] = useState<AnchorStockItem | null>(null);
+  const [overlayData, setOverlayData] = useState<AnchorOverlayResponse | null>(null);
+
+  useEffect(() => {
+    setOverlayAnchor(null);
+    setOverlayData(null);
+  }, [tsCode]);
+
+  useEffect(() => {
+    const d = intradayDate || tradeDate;
+    if (!tsCode || !overlayAnchor || !d) {
+      setOverlayData(null);
+      return;
+    }
+    let alive = true;
+    api
+      .getAnchorOverlay(tsCode, overlayAnchor.ts_code, d)
+      .then((res) => {
+        if (alive) setOverlayData(res);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [tsCode, overlayAnchor, intradayDate, tradeDate]);
 
   const [noteText, setNoteText] = useState('');
   const [noteSaved, setNoteSaved] = useState('');
@@ -546,6 +574,17 @@ export const ChartWorkbench: React.FC<ChartWorkbenchProps> = ({
               )}
             </div>
             <div className="xl:col-span-5 space-y-1.5">
+              {overlayAnchor && (
+                <div className="px-2.5 py-1 rounded-lg bg-purple-500/15 border border-purple-500/40 flex items-center justify-between text-[11px] font-mono text-purple-200">
+                  <span>
+                    叠画: {overlayAnchor.role_icon} {overlayAnchor.name}
+                    {overlayData?.anchor_first_seal ? ` (${overlayData.anchor_first_seal}封)` : ''}
+                  </span>
+                  <button onClick={() => setOverlayAnchor(null)} className="text-purple-300 hover:underline">
+                    取消
+                  </button>
+                </div>
+              )}
               {intradayDate !== tradeDate && (
                 <div className="px-2.5 py-1 rounded-lg bg-amber-500/12 border border-amber-500/35 flex items-center justify-between text-[11px] font-mono">
                   <span className="text-amber-200">历史分时透视：{intradayDate}</span>
@@ -560,7 +599,12 @@ export const ChartWorkbench: React.FC<ChartWorkbenchProps> = ({
               <IntradayChartCanvas
                 mode="intraday"
                 intraday={intraday}
-                height={intradayDate !== tradeDate ? Math.max(400, workbenchChartHeight - 36) : workbenchChartHeight}
+                overlay={overlayData}
+                height={
+                  intradayDate !== tradeDate || overlayAnchor
+                    ? Math.max(380, workbenchChartHeight - (intradayDate !== tradeDate && overlayAnchor ? 72 : 36))
+                    : workbenchChartHeight
+                }
               />
             </div>
           </div>
@@ -597,7 +641,7 @@ export const ChartWorkbench: React.FC<ChartWorkbenchProps> = ({
             </div>
           </div>
         ) : period === 'intraday' ? (
-          <IntradayChartCanvas mode="intraday" intraday={intraday} height={workbenchChartHeight} />
+          <IntradayChartCanvas mode="intraday" intraday={intraday} overlay={overlayData} height={workbenchChartHeight} />
         ) : period === '5min' || period === '15min' || period === '30min' || period === '60min' ? (
           <IntradayChartCanvas mode="minute" minuteData={minuteData} height={workbenchChartHeight} />
         ) : loading && !bundle ? (
@@ -634,10 +678,11 @@ export const ChartWorkbench: React.FC<ChartWorkbenchProps> = ({
 
       {/* Right Multi-Tab Stock Intelligence Sidebar */}
       <div className="lg:col-span-3 rounded-xl bg-terminal-surface border border-terminal-border flex flex-col overflow-hidden max-h-[calc(100vh-84px)]">
-        <div className="grid grid-cols-5 border-b border-terminal-border bg-terminal-elevated/40 text-[11px]">
+        <div className="grid grid-cols-6 border-b border-terminal-border bg-terminal-elevated/40 text-[11px]">
           {[
-            { k: 'book' as const, l: '盘口/概念' },
-            { k: 'gene' as const, l: '涨停基因' },
+            { k: 'book' as const, l: '盘口' },
+            { k: 'anchors' as const, l: '锚定' },
+            { k: 'gene' as const, l: '基因' },
             { k: 'kpl' as const, l: `逻辑(${bundle?.kpl_logic?.length ?? 0})` },
             { k: 'extra' as const, l: `龙虎(${bundle?.dragon_tiger?.length ?? 0})` },
             { k: 'note' as const, l: '笔记' },
@@ -657,6 +702,18 @@ export const ChartWorkbench: React.FC<ChartWorkbenchProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto p-3 space-y-3">
+          {rightTab === 'anchors' && (
+            <AnchorLinkagePanel
+              tsCode={tsCode}
+              tradeDate={intradayDate || tradeDate}
+              activeOverlayCode={overlayAnchor?.ts_code || null}
+              onToggleOverlay={(anch) => {
+                setOverlayAnchor(anch);
+                if (anch && period !== 'split' && period !== 'intraday') setPeriod('split');
+              }}
+              onSelectStock={(code) => onSelectStock(code)}
+            />
+          )}
           {rightTab === 'book' && (
             <>
               <OrderBookPanel quote={liveQuote} isLiveActive={stitchLive} />
@@ -835,8 +892,16 @@ export const ChartWorkbench: React.FC<ChartWorkbenchProps> = ({
                           <span className="text-slate-500">{(g.first_seal_time || '').split(' ').pop()?.slice(0, 5)}</span>
                         </div>
                         <div className="text-[11px] text-amber-200/85 leading-snug">{g.reason}</div>
-                        <div className="flex items-center justify-between text-[10px] font-mono text-slate-500">
-                          <span>封 {fmtSealWan(g.seal_amount)}</span>
+                        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10px] font-mono text-slate-500">
+                          <span>
+                            封 <b className="text-amber-300">{fmtSealWan(g.seal_amount)}</b>
+                            {g.lu_limit_order != null && g.lu_limit_order > 0 && (
+                              <span className="ml-1 text-red-300">高{fmtSealWan(g.lu_limit_order)}</span>
+                            )}
+                          </span>
+                          {g.board_turnover_amount != null && g.board_turnover_amount > 0 && (
+                            <span className="text-cyan-300">板{fmtSealWan(g.board_turnover_amount)}</span>
+                          )}
                           <span>{g.open_times}开</span>
                           <span>换 {g.turnover_rate != null ? `${g.turnover_rate.toFixed(1)}%` : '--'}</span>
                         </div>

@@ -32,7 +32,21 @@ def _build_core_watch_codes(conn) -> List[str]:
                 seen.add(c)
                 codes.append(c)
 
-    _add(conn.execute("SELECT DISTINCT ts_code FROM trade_plans ORDER BY id DESC LIMIT 15").fetchall())
+    _add(conn.execute("SELECT ts_code FROM active_positions WHERE status='holding' ORDER BY position_pct DESC").fetchall())
+    # Automatically pull top 4 anchors of active holdings into real-time WebSocket radar!
+    _add(
+        conn.execute(
+            """
+            SELECT l.anchor_code
+            FROM active_positions p
+            JOIN stock_anchor_links l ON l.ts_code = p.ts_code
+            WHERE p.status = 'holding'
+            ORDER BY p.position_pct DESC, l.base_score DESC
+            LIMIT 20
+            """
+        ).fetchall()
+    )
+    _add(conn.execute("SELECT DISTINCT ts_code FROM trade_plans WHERE status != 'archived' ORDER BY id DESC LIMIT 15").fetchall())
     _add(conn.execute("SELECT DISTINCT ts_code FROM watchlist_items").fetchall())
     latest = conn.execute("SELECT MAX(trade_date) FROM limit_up_records").fetchone()
     ld = latest[0] if (latest and latest[0]) else ""

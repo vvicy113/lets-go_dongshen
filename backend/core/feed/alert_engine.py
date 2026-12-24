@@ -53,6 +53,28 @@ class AlertEngine:
         now_ts = time.time()
         fired: List[Dict[str, Any]] = []
 
+        # Build reverse anchor map for active holdings: anchor_code -> list[(holding_code, holding_name)]
+        anchor_owners: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
+        if any(r in rule_map for r in ("anchor_nuclear", "anchor_break", "anchor_surge")):
+            try:
+                rows_anc = conn.execute(
+                    """
+                    SELECT l.anchor_code, p.ts_code AS hold_code, p.name AS hold_name
+                    FROM active_positions p
+                    JOIN stock_anchor_links l ON l.ts_code = p.ts_code
+                    WHERE p.status = 'holding'
+                    ORDER BY l.base_score DESC
+                    """
+                ).fetchall()
+                seen_pair = set()
+                for r in rows_anc:
+                    key = (r["anchor_code"], r["hold_code"])
+                    if key not in seen_pair:
+                        seen_pair.add(key)
+                        anchor_owners[r["anchor_code"]].append((r["hold_code"], r["hold_name"] or r["hold_code"]))
+            except Exception:
+                pass
+
         def _can_fire(code: str, rtype: str, cooldown_sec: float = 120.0) -> bool:
             last = self._cooldown.get((code, rtype), 0.0)
             if now_ts - last < cooldown_sec:
@@ -207,6 +229,56 @@ class AlertEngine:
                             "payload": q,
                         }
                     )
+
+            # 7. P2 Holding Anchor Linkage Alerts (持仓股锚定联防：提前 1~3 分钟预警!)
+            owners = anchor_owners.get(code)
+            if owners:
+                owner_str = "、".join(f"【{hn}】" for _, hn in owners[:2])
+                if "anchor_nuclear" in rule_map:
+                    a_max_p = float(rule_map["anchor_nuclear"].get("max_pct", -4.5))
+                    a_drop3 = float(rule_map["anchor_nuclear"].get("drop_3m", -3.0))
+                    base_3m = next((p_i for ts_i, p_i in hist if now_ts - ts_i <= 180.0), None)
+                    fast_drop = (base_3m is not None) and ((pct - base_3m) <= a_drop3)
+                    if (pct <= a_max_p or fast_drop) and _can_fire(code, "anchor_nuclear", 240):
+                        fired.append(
+                            {
+                                "trade_date": trade_date,
+                                "trigger_time": q_time,
+                                "ts_code": code,
+                                "name": name,
+                                "rule_type": "anchor_nuclear",
+                                "message": f"🚨 锚定核按钮联防：持仓{owner_str}锚定股【{name}】急杀 {pct:+.2f}%！",
+                                "payload": q,
+                            }
+                        )
+                if "anchor_break" in rule_map and is_brk and drop_from_limit >= 1.5:
+                    if _can_fire(code, "anchor_break", 240):
+                        fired.append(
+                            {
+                                "trade_date": trade_date,
+                                "trigger_time": q_time,
+                                "ts_code": code,
+                                "name": name,
+                                "rule_type": "anchor_break",
+                                "message": f"⚡ 锚定炸板联防：持仓{owner_str}锚定股【{name}】盘中炸板 ({pct:+.2f}%)，警惕跟风跳水！",
+                                "payload": q,
+                            }
+                        )
+                if "anchor_surge" in rule_map and len(hist) >= 2:
+                    a_delta = float(rule_map["anchor_surge"].get("min_pct_delta", 3.0))
+                    base_3m = next((p_i for ts_i, p_i in hist if now_ts - ts_i <= 180.0), None)
+                    if (is_lu or (base_3m is not None and (pct - base_3m) >= a_delta)) and _can_fire(code, "anchor_surge", 240):
+                        fired.append(
+                            {
+                                "trade_date": trade_date,
+                                "trigger_time": q_time,
+                                "ts_code": code,
+                                "name": name,
+                                "rule_type": "anchor_surge",
+                                "message": f"🔥 锚定领涨脉冲：持仓{owner_str}锚定股【{name}】急速拉升 ({pct:+.2f}%)，关注联动脉冲！",
+                                "payload": q,
+                            }
+                        )
 
         if persist and fired:
             persisted: List[Dict[str, Any]] = []

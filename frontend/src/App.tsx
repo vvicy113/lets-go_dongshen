@@ -11,6 +11,7 @@ import { IntradayRadarPage } from './components/IntradayRadarPage';
 import { LedgerPage } from './components/LedgerPage';
 import { LhbRadarPage } from './components/LhbRadarPage';
 import { LimitUpLadder } from './components/LimitUpLadder';
+import { MarketRegimeBar } from './components/MarketRegimeBar';
 import { QuickChartDrawer } from './components/QuickChartDrawer';
 import { SentimentCycleChart } from './components/SentimentCycleChart';
 import { SentimentKpiStrip } from './components/SentimentKpiStrip';
@@ -468,6 +469,15 @@ export default function App() {
         <main className="flex-1 overflow-y-auto p-3.5 lg:p-4 2xl:p-5">
           {activeTab === 'overview' && (
             <div className="max-w-[2460px] mx-auto space-y-3">
+              {tradeDate && (
+                <MarketRegimeBar
+                  tradeDate={tradeDate}
+                  isLive={effectiveLive}
+                  compact
+                  onOpenStock={(code, nm) => handleGlobalSearchSelect(code, nm)}
+                />
+              )}
+
               {overview ? (
                 <SentimentKpiStrip
                   overview={overview}

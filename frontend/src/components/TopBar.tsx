@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   ArrowLeft,
   ArrowRight,
   Calendar,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Eye,
@@ -14,12 +16,13 @@ import {
   Search,
   Sparkles,
   Tag,
+  Wrench,
   Zap,
 } from 'lucide-react';
 import { api } from '../api/client';
 import { DISPLAY_SCALE_OPTIONS, type DisplayScaleMode } from '../hooks/useDisplayScale';
 import type { NavEntry } from '../hooks/useNavHistory';
-import type { ConceptTagItem, DatesResponse, SearchStockItem } from '../types/market';
+import type { ConceptTagItem, DataHealthMatrixResponse, DatesResponse, SearchStockItem } from '../types/market';
 import { boardBadgeMeta, weekdayLabel } from '../utils/format';
 
 interface TopBarProps {
@@ -95,11 +98,43 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [openSearch, setOpenSearch] = useState(false);
   const [openTrail, setOpenTrail] = useState(false);
   const [openScale, setOpenScale] = useState(false);
+  const [openHealth, setOpenHealth] = useState(false);
+  const [health, setHealth] = useState<DataHealthMatrixResponse | null>(null);
+  const [healing, setHealing] = useState(false);
+  const [healMsg, setHealMsg] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
   const searchBoxRef = useRef<HTMLDivElement>(null);
   const trailBoxRef = useRef<HTMLDivElement>(null);
   const scaleBoxRef = useRef<HTMLDivElement>(null);
+  const healthBoxRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  const loadHealth = () => {
+    api
+      .getHealthMatrix(5)
+      .then((res) => setHealth(res))
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    loadHealth();
+  }, [tradeDate]);
+
+  const handleHealGaps = async () => {
+    setHealing(true);
+    setHealMsg('正在启动近 3 日缺口自愈...');
+    try {
+      const res = await api.triggerBackfillRecent(3);
+      setHealMsg(`自愈任务 #${res.job_id} 已入队，约 30-90 秒后自动刷新`);
+      setTimeout(() => {
+        loadHealth();
+        setHealing(false);
+      }, 6000);
+    } catch (e: any) {
+      setHealMsg(`触发失败: ${e?.message || String(e)}`);
+      setHealing(false);
+    }
+  };
 
   // Global Cmd/Ctrl+K shortcut
   useEffect(() => {
@@ -125,6 +160,9 @@ export const TopBar: React.FC<TopBarProps> = ({
       }
       if (scaleBoxRef.current && !scaleBoxRef.current.contains(e.target as Node)) {
         setOpenScale(false);
+      }
+      if (healthBoxRef.current && !healthBoxRef.current.contains(e.target as Node)) {
+        setOpenHealth(false);
       }
     };
     document.addEventListener('mousedown', onClick);
@@ -203,7 +241,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <div className="flex items-center gap-1.5">
               <span className="font-bold tracking-tight text-slate-100 text-sm">AlphaReview</span>
               <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium">
-                V2.7
+                V3.0
               </span>
             </div>
             <div className="text-[10px] text-slate-500 hidden 2xl:block">A股短线复盘终端</div>
@@ -452,8 +490,113 @@ export const TopBar: React.FC<TopBarProps> = ({
           )}
       </div>
 
-      {/* Right Tools: Display Scale + Spoiler-Free Toggle + Global Search */}
+      {/* Right Tools: Data Health Light + Display Scale + Spoiler-Free Toggle + Global Search */}
       <div className="flex items-center gap-1.5 shrink-0">
+        {health && (
+          <div ref={healthBoxRef} className="relative">
+            <button
+              onClick={() => {
+                setOpenHealth((v) => !v);
+                loadHealth();
+              }}
+              className={`flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-medium border whitespace-nowrap shrink-0 transition ${
+                health.overall === 'ok'
+                  ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/20'
+                  : health.overall === 'critical'
+                  ? 'bg-red-500/15 text-red-200 border-red-500/45 hover:bg-red-500/25'
+                  : 'bg-amber-500/12 text-amber-200 border-amber-500/40 hover:bg-amber-500/20'
+              }`}
+              title="近 5 日数据完整性健康指示灯（点击查看详情与一键自愈）"
+            >
+              <span
+                className={`w-2 h-2 rounded-full shrink-0 ${
+                  health.overall === 'ok'
+                    ? 'bg-emerald-400'
+                    : health.overall === 'critical'
+                    ? 'bg-red-400 animate-pulse'
+                    : 'bg-amber-400'
+                }`}
+              />
+              <Activity className="w-3.5 h-3.5 shrink-0 hidden 2xl:block" />
+              <span className="text-[11px]">
+                {health.overall === 'ok' ? '数据完整' : `缺口 ${health.gap_count}日`}
+              </span>
+            </button>
+            {openHealth && (
+              <div className="absolute right-0 top-full mt-1.5 w-[380px] bg-terminal-surface border border-terminal-border rounded-xl shadow-2xl overflow-hidden z-50">
+                <div className="px-3 py-2 border-b border-terminal-border bg-terminal-elevated/70 flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                    近 5 交易日数据健康矩阵
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[10px]">
+                    <span
+                      className={`px-1.5 py-0.5 rounded border ${
+                        health.ai_configured
+                          ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/35'
+                          : 'bg-slate-800 text-slate-400 border-slate-700'
+                      }`}
+                    >
+                      AI: {health.ai_configured ? health.ai_model : '本地规则'}
+                    </span>
+                  </div>
+                </div>
+                <div className="p-2.5 space-y-2 max-h-80 overflow-y-auto">
+                  {health.matrix.map((row) => (
+                    <div
+                      key={row.trade_date}
+                      className="rounded-lg bg-terminal-bg/80 border border-terminal-border/70 p-2 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-mono font-semibold text-slate-200">{row.trade_date}</span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                            row.status === 'ok'
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : row.status === 'critical'
+                              ? 'bg-red-500/20 text-red-300'
+                              : 'bg-amber-500/20 text-amber-300'
+                          }`}
+                        >
+                          {row.status === 'ok' ? '完整' : row.status === 'critical' ? '核心缺失' : '轻度缺口'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1 text-[10px]">
+                        {Object.entries(row.layers).map(([k, ly]) => (
+                          <div
+                            key={k}
+                            className={`px-1.5 py-0.5 rounded border text-center truncate ${
+                              ly.status === 'ok'
+                                ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-300'
+                                : ly.status === 'partial'
+                                ? 'bg-amber-500/15 border-amber-500/35 text-amber-200'
+                                : 'bg-red-500/15 border-red-500/35 text-red-300'
+                            }`}
+                            title={`${ly.label}: ${ly.count}`}
+                          >
+                            {ly.label}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                  {healMsg && <div className="text-[11px] text-cyan-300 px-1">{healMsg}</div>}
+                </div>
+                <div className="px-3 py-2 border-t border-terminal-border bg-terminal-elevated/50 flex items-center justify-between gap-2">
+                  <span className="text-[10px] text-slate-400">调度器已启用 15min 退避重试与 3 日自愈</span>
+                  <button
+                    onClick={handleHealGaps}
+                    disabled={healing}
+                    className="px-2.5 py-1 rounded-md bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/45 text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-40 transition"
+                  >
+                    <Wrench className={`w-3 h-3 ${healing ? 'animate-spin' : ''}`} />
+                    {healing ? '自愈中...' : '一键补齐近3日'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         {onChangeDisplayScale && (
           <div ref={scaleBoxRef} className="relative">
             <button

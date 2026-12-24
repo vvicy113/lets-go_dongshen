@@ -1,11 +1,12 @@
 import React, { useEffect, useRef } from 'react';
 import * as echarts from 'echarts';
-import type { IntradayResponse, MinuteBarsResponse } from '../types/market';
+import type { AnchorOverlayResponse, IntradayResponse, MinuteBarsResponse } from '../types/market';
 
 interface IntradayChartCanvasProps {
   mode: 'intraday' | 'minute';
   intraday?: IntradayResponse | null;
   minuteData?: MinuteBarsResponse | null;
+  overlay?: AnchorOverlayResponse | null;
   height?: number;
 }
 
@@ -13,6 +14,7 @@ export const IntradayChartCanvas: React.FC<IntradayChartCanvasProps> = ({
   mode,
   intraday,
   minuteData,
+  overlay,
   height = 490,
 }) => {
   const elRef = useRef<HTMLDivElement>(null);
@@ -35,6 +37,19 @@ export const IntradayChartCanvas: React.FC<IntradayChartCanvasProps> = ({
       const times = pts.map((p) => p.time);
       const prices = pts.map((p) => p.price);
       const vwaps = pts.map((p) => p.vwap);
+      // Map anchor overlay pct_chg onto the same preClose price coordinate so % axis matches 1:1!
+      const overlayPctMap = new Map<string, number>();
+      if (overlay?.points?.length) {
+        for (const op of overlay.points) {
+          if (op.anchor_pct != null) overlayPctMap.set(op.time, op.anchor_pct);
+        }
+      }
+      const overlayPrices: Array<number | null> = overlay
+        ? times.map((t) => {
+            const pct = overlayPctMap.get(t);
+            return pct != null ? Number((preClose * (1 + pct / 100)).toFixed(3)) : null;
+          })
+        : [];
       const vols = pts.map((p, idx) => {
         const prevP = idx > 0 ? pts[idx - 1].price : preClose;
         return {
@@ -43,9 +58,13 @@ export const IntradayChartCanvas: React.FC<IntradayChartCanvasProps> = ({
         };
       });
 
+      const validOverlayDevs = overlayPrices
+        .filter((v): v is number => v != null)
+        .map((v) => Math.abs(v - preClose));
       const maxDev = Math.max(
         preClose * 0.02,
         ...prices.map((p) => Math.abs(p - preClose)),
+        ...validOverlayDevs,
       );
       const yMin = Number((preClose - maxDev * 1.08).toFixed(2));
       const yMax = Number((preClose + maxDev * 1.08).toFixed(2));
@@ -60,9 +79,14 @@ export const IntradayChartCanvas: React.FC<IntradayChartCanvasProps> = ({
       ];
 
       for (const ev of intraday?.events || []) {
-        if (times.includes(ev.time)) {
+        let matchedTime = times.includes(ev.time) ? ev.time : '';
+        // When rendering 5min fallback bars, snap exact HH:MM seal time to the containing/nearest 5min bucket
+        if (!matchedTime && times.length > 0 && ev.time >= '09:25' && ev.time <= '15:00') {
+          matchedTime = times.find((t) => t >= ev.time) || times[times.length - 1];
+        }
+        if (matchedTime) {
           markLines.push({
-            xAxis: ev.time,
+            xAxis: matchedTime,
             lineStyle: {
               color: ev.type === 'board_break' ? '#F59E0B' : '#EF4444',
               type: 'dashed',
@@ -72,6 +96,26 @@ export const IntradayChartCanvas: React.FC<IntradayChartCanvasProps> = ({
               formatter: ev.label,
               color: ev.type === 'board_break' ? '#FCD34D' : '#FCA5A5',
               backgroundColor: '#111622',
+              padding: [2, 4],
+              borderRadius: 3,
+              fontSize: 10,
+            },
+          });
+        }
+      }
+
+      if (overlay?.anchor_first_seal) {
+        const aTime = times.includes(overlay.anchor_first_seal)
+          ? overlay.anchor_first_seal
+          : times.find((t) => t >= overlay.anchor_first_seal) || '';
+        if (aTime) {
+          markLines.push({
+            xAxis: aTime,
+            lineStyle: { color: '#C084FC', type: 'dotted', width: 1.5 },
+            label: {
+              formatter: `⚡${overlay.anchor_name} ${overlay.anchor_first_seal}封`,
+              color: '#E9D5FF',
+              backgroundColor: '#1E1B4B',
               padding: [2, 4],
               borderRadius: 3,
               fontSize: 10,
@@ -95,10 +139,16 @@ export const IntradayChartCanvas: React.FC<IntradayChartCanvasProps> = ({
               if (idx == null || !pts[idx]) return '';
               const p = pts[idx];
               const col = p.pct_chg >= 0 ? '#F87171' : '#34D399';
+              const aPct = overlay ? overlayPctMap.get(p.time) : undefined;
+              const aRow =
+                overlay && aPct != null
+                  ? `<div><span style="color:#C084FC">叠画 ${overlay.anchor_name}:</span> <b style="color:${aPct >= 0 ? '#F87171' : '#34D399'}">${aPct > 0 ? '+' : ''}${aPct.toFixed(2)}%</b></div>`
+                  : '';
               return `
                 <div><b>${intraday?.trade_date} ${p.time}</b></div>
                 <div>现价: <b style="color:${col}">${p.price.toFixed(2)} (${p.pct_chg > 0 ? '+' : ''}${p.pct_chg.toFixed(2)}%)</b></div>
                 <div>均价: <b style="color:#FBBF24">${p.vwap.toFixed(2)}</b></div>
+                ${aRow}
                 <div>量: <b>${p.vol.toFixed(0)}手</b> · 额: <b>${(p.amount / 1e4).toFixed(0)}万</b></div>
               `;
             },
@@ -121,7 +171,11 @@ export const IntradayChartCanvas: React.FC<IntradayChartCanvasProps> = ({
               data: times,
               gridIndex: 1,
               axisLine: { lineStyle: { color: '#232C3F' } },
-              axisLabel: { color: '#64748B', fontSize: compact ? 9 : 10, interval: 59 },
+              axisLabel: {
+                color: '#64748B',
+                fontSize: compact ? 9 : 10,
+                interval: pts.length <= 60 ? 11 : 59,
+              },
             },
           ],
           yAxis: [
@@ -193,6 +247,20 @@ export const IntradayChartCanvas: React.FC<IntradayChartCanvasProps> = ({
               lineStyle: { color: '#F59E0B', width: 1.4 },
               data: vwaps,
             },
+            ...(overlay
+              ? [
+                  {
+                    name: `叠画:${overlay.anchor_name}`,
+                    type: 'line',
+                    xAxisIndex: 0,
+                    yAxisIndex: 0,
+                    showSymbol: false,
+                    connectNulls: true,
+                    lineStyle: { color: '#C084FC', width: 1.6, type: 'dashed' },
+                    data: overlayPrices,
+                  },
+                ]
+              : []),
             {
               name: '分时成交量',
               type: 'bar',
@@ -299,10 +367,11 @@ export const IntradayChartCanvas: React.FC<IntradayChartCanvasProps> = ({
       );
     }
 
+    chart.resize();
     const onResize = () => chart.resize();
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, [mode, intraday, minuteData, height]);
+  }, [mode, intraday, minuteData, overlay, height]);
 
   useEffect(() => {
     return () => {
@@ -323,6 +392,14 @@ export const IntradayChartCanvas: React.FC<IntradayChartCanvasProps> = ({
           <>
             <div className="flex items-center gap-2.5 flex-wrap">
               <span className="text-slate-200 font-semibold">分时 ({intraday?.trade_date || '--'})</span>
+              {intraday?.resolution === '5min' && (
+                <span
+                  className="px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-300 border border-amber-500/35 text-[10px]"
+                  title="该日期未命中本地1min存档且超出近5日1min窗口，已自动用免费5分钟数据补全分时走势与均价"
+                >
+                  5分补全
+                </span>
+              )}
               <span className="text-slate-400">─价</span>
               <span className="text-amber-400">─均</span>
               {intraday?.events && intraday.events.length > 0 && (
@@ -380,19 +457,17 @@ export const IntradayChartCanvas: React.FC<IntradayChartCanvasProps> = ({
         )}
       </div>
 
-      {empty ? (
-        <div
-          style={{ height }}
-          className="flex flex-col items-center justify-center text-xs text-slate-500 gap-1 px-4 text-center"
-        >
-          <span>该交易日暂无本地或近5日免费分时数据</span>
-          <span className="text-[11px] text-slate-600">
-            近 5 个交易日自动走腾讯免费分时并永久缓存；历史日覆盖 2022–2026-12-11
-          </span>
-        </div>
-      ) : (
+      <div className="relative w-full" style={{ height }}>
         <div ref={elRef} style={{ height }} className="w-full" />
-      )}
+        {empty && (
+          <div className="absolute inset-0 z-10 bg-[#0B0F17] flex flex-col items-center justify-center text-xs text-slate-500 gap-1 px-4 text-center">
+            <span>该交易日暂无本地或近30日免费分时数据</span>
+            <span className="text-[11px] text-slate-600">
+              近 5 个交易日自动拉取 1min 分时并缓存，6~30 日内空档自动以 5min 分时补全；历史 1min 覆盖 2022–2026-12-11
+            </span>
+          </div>
+        )}
+      </div>
     </div>
   );
 };

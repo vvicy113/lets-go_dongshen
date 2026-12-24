@@ -209,6 +209,8 @@ def sync_kpl_day(
                         kpl_theme,
                         round(lu_limit_order / 1e4, 2) if lu_limit_order is not None else None,
                         round(free_float / 1e8, 2) if free_float is not None else None,
+                        round(limit_order / 1e4, 2) if limit_order is not None else None,
+                        round(amount / 1e4, 2) if amount is not None else None,
                         trade_date_iso,
                         ts_code,
                     )
@@ -266,10 +268,12 @@ def sync_kpl_day(
                 SET kpl_status = CASE WHEN ? != '' THEN ? ELSE kpl_status END,
                     kpl_theme = CASE WHEN ? != '' THEN ? ELSE kpl_theme END,
                     lu_limit_order = COALESCE(?, lu_limit_order),
-                    free_float = COALESCE(?, free_float)
+                    free_float = COALESCE(?, free_float),
+                    seal_amount = COALESCE(NULLIF(seal_amount, 0), ?),
+                    turnover_amount = COALESCE(NULLIF(turnover_amount, 0), ?)
                 WHERE trade_date = ? AND ts_code = ?
                 """,
-                [(a, a, b, b, c, d, dt, sc) for (a, b, c, d, dt, sc) in update_batch],
+                [(a, a, b, b, c, d, s_amt, t_amt, dt, sc) for (a, b, c, d, s_amt, t_amt, dt, sc) in update_batch],
             )
         if insert_batch:
             conn.executemany(
@@ -515,6 +519,12 @@ def sync_kpl_day(
                 cons_batch,
             )
             counts["logic_rows"] = len(cons_batch)
+
+    try:
+        from backend.core.zt_metrics import enrich_limit_up_day_metrics
+        enrich_limit_up_day_metrics(conn, trade_date_iso, allow_remote_5min=False)
+    except Exception:
+        pass
 
     conn.commit()
     return counts

@@ -9,14 +9,18 @@ from backend.core.scheduler import auto_scheduler
 from backend.db.sqlite import init_db
 from backend.routers import (
     ai,
+    anchors,
     backtest,
     chart,
+    combat,
     concepts,
     execution,
     ledger,
     lhb,
     market,
+    normal,
     radar,
+    regime,
     review,
     screener,
     special,
@@ -24,7 +28,7 @@ from backend.routers import (
     watchlist,
 )
 
-app = FastAPI(title="AlphaReview A股短线复盘与全链路作战平台", version="2.6.0")
+app = FastAPI(title="AlphaReview A股短线复盘与全链路作战平台", version="3.0.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -67,6 +71,10 @@ app.include_router(radar.router)
 app.include_router(ai.router)
 app.include_router(backtest.router)
 app.include_router(special.router)
+app.include_router(normal.router)
+app.include_router(regime.router)
+app.include_router(anchors.router)
+app.include_router(combat.router)
 app.include_router(execution.router)
 app.include_router(system.router)
 

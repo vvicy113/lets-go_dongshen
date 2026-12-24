@@ -132,6 +132,111 @@ def _write_1min_csv_cache(ts_code: str, date_iso: str, rows: List[Tuple[str, flo
     return text
 
 
+def _write_5min_fallback_csv_cache(
+    ts_code: str, date_iso: str, rows: List[Tuple[str, float, float, float, float, float, float]]
+) -> str:
+    """Persist gap-day 5min fallback CSV separately under `storage/lake/minutes/5min_fallback/{year}/`."""
+    ensure_dirs()
+    year = date_iso[:4]
+    ymd = date_iso.replace("-", "")
+    day_cache = MINUTES_LAKE_DIR / "5min_fallback" / year / f"{ts_code.replace('.', '_')}_{ymd}.csv"
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["日期", "时间", "开盘", "最高", "最低", "收盘", "成交量", "成交额"])
+    for hhmm, o, h, l, c, vol_lots, amt in rows:
+        w.writerow([date_iso, hhmm, f"{o:.2f}", f"{h:.2f}", f"{l:.2f}", f"{c:.2f}", f"{vol_lots:.2f}", f"{amt:.2f}"])
+    text = buf.getvalue()
+    today_iso = datetime.date.today().isoformat()
+    now_hhmm = datetime.datetime.now().strftime("%H:%M")
+    if date_iso < today_iso or now_hhmm >= "15:01":
+        day_cache.parent.mkdir(parents=True, exist_ok=True)
+        day_cache.write_text(text, encoding="utf-8")
+    return text
+
+
+def _fetch_free_5min_day_fallback(ts_code: str, target_date: str) -> Optional[str]:
+    """
+    31-trading-day free 5min intraday fallback for historical gap days beyond Tencent's 5-day 1min window
+    (e.g. uncached dates between offline datas cutoff and the rolling 5-day 1min window):
+      0. Disk cache hit in `5min_fallback/{year}/`
+      1. Primary: Eastmoney `kline/get?klt=5&lmt=1500` (~150ms, covers ~31 trading days with exact OHLCV+amount!)
+      2. Backup: Tencent `mkline?param={tx},m5,,640` (~180ms, covers ~14 trading days)
+    """
+    year = target_date[:4]
+    ymd = target_date.replace("-", "")
+    cache_p = MINUTES_LAKE_DIR / "5min_fallback" / year / f"{ts_code.replace('.', '_')}_{ymd}.csv"
+    if cache_p.exists():
+        return cache_p.read_text(encoding="utf-8", errors="replace")
+
+    sess = requests.Session()
+    sess.trust_env = False
+    hdr = {"User-Agent": "Mozilla/5.0", "Referer": "https://quote.eastmoney.com/"}
+
+    # 1. Eastmoney 31-day 5min kline
+    try:
+        secid = _ts_to_em_secid(ts_code)
+        resp = sess.get(
+            "https://push2his.eastmoney.com/api/qt/stock/kline/get",
+            params={
+                "secid": secid,
+                "fields1": "f1,f2,f3,f4,f5,f6",
+                "fields2": "f51,f52,f53,f54,f55,f56,f57,f58",
+                "klt": 5,
+                "fqt": 0,
+                "lmt": 1500,
+                "end": "20500101",
+            },
+            headers=hdr,
+            timeout=5,
+        )
+        if resp.status_code == 200:
+            klines = ((resp.json() or {}).get("data") or {}).get("klines") or []
+            matched_rows: List[Tuple[str, float, float, float, float, float, float]] = []
+            for item in klines:
+                parts = str(item).split(",")
+                if len(parts) < 7:
+                    continue
+                dt_str = parts[0].strip()
+                if " " not in dt_str:
+                    continue
+                d_iso, hhmm = dt_str.split(" ", 1)
+                if d_iso != target_date:
+                    continue
+                hhmm = hhmm[:5]
+                if hhmm > "15:00":
+                    continue
+                try:
+                    o = float(parts[1])
+                    c = float(parts[2])
+                    h = float(parts[3])
+                    l = float(parts[4])
+                    vol = float(parts[5])  # 手
+                    amt = float(parts[6])  # 元
+                except ValueError:
+                    continue
+                matched_rows.append((hhmm, o, h, l, c, vol, amt))
+            if matched_rows:
+                return _write_5min_fallback_csv_cache(ts_code, target_date, matched_rows)
+    except Exception:
+        pass
+
+    # 2. Backup: Tencent 14-day m5 mkline
+    try:
+        bars = _fetch_free_mkline(ts_code, "5min", [target_date])
+        if bars:
+            matched_rows = [
+                (b["time"], b["open"], b["high"], b["low"], b["close"], b["vol"], b["amount"])
+                for b in bars
+                if b["time"] <= "15:00"
+            ]
+            if matched_rows:
+                return _write_5min_fallback_csv_cache(ts_code, target_date, matched_rows)
+    except Exception:
+        pass
+
+    return None
+
+
 def _fetch_free_1min_and_cache(ts_code: str, target_date: str) -> Optional[str]:
     """
     Free 5-day 1min intraday fallback:
@@ -492,6 +597,7 @@ def get_intraday_1min(
     ).fetchone()
 
     source = "local"
+    resolution = "1min"
     today_iso = datetime.date.today().isoformat()
     now_hhmm = datetime.datetime.now().strftime("%H:%M")
     is_live_today = bool(trade_date >= today_iso and "09:15" <= now_hhmm <= "15:02")
@@ -506,6 +612,16 @@ def get_intraday_1min(
         if remote_text:
             points = _parse_minute_csv(remote_text, target_date=trade_date)
             source = "tencent_live" if want_live else "tencent_cached"
+
+    # Gap-day seamless fallback (dates between local archive cutoff & rolling 5-day 1min window):
+    # Fetch 31-day free Eastmoney/Tencent 5min bars so intraday review NEVER goes blank!
+    if not points and allow_remote_fallback:
+        fallback_5m = _fetch_free_5min_day_fallback(ts_code, trade_date)
+        if fallback_5m:
+            points = _parse_minute_csv(fallback_5m, target_date=trade_date)
+            if points:
+                source = "eastmoney_5min"
+                resolution = "5min"
 
     if not pre_close and points:
         pre_close = points[0]["open"]
@@ -556,7 +672,8 @@ def get_intraday_1min(
         if not s:
             return ""
         part = s.strip().split(" ")[-1]
-        return part[:5] if len(part) >= 5 else part
+        hhmm = part[:5] if len(part) >= 5 else part
+        return "" if hhmm in ("00:00", "00:0") else hhmm
 
     events = []
     if zt_row:
@@ -579,6 +696,7 @@ def get_intraday_1min(
         "trade_date": trade_date,
         "pre_close": pre_close,
         "source": source,
+        "resolution": resolution,
         "day_micro": day_micro,
         "points": enriched,
         "events": events,
@@ -648,13 +766,13 @@ def get_minute_kline_bars(
 def archive_daily_minutes_free(
     conn: sqlite3.Connection,
     trade_date: str,
-    max_stocks: int = 90,
+    max_stocks: int = 240,
     progress_cb: Optional[Callable[[int, str], None]] = None,
 ) -> Dict[str, Any]:
     """
-    Post-market batch 1min archiver: persists 5-day 1min CSV tapes for watchlist +
-    limit-up + broken + limit-down + top-turnover leaders into `storage/lake/minutes/1min/`
-    so future trading days never lose intraday charts or 1min replay data.
+    Post-market batch 1min archiver: persists 5-day 1min CSV tapes for ALL non-ST limit-up stocks,
+    Special/SSP pools, watchlist, broken boards, limit-downs, and top-turnover leaders into
+    `storage/lake/minutes/1min/` so future trading days never lose ZT intraday charts or 1min replay data.
     """
     t0 = time.time()
     codes: List[str] = []
@@ -667,26 +785,36 @@ def archive_daily_minutes_free(
                 seen.add(c)
                 codes.append(c)
 
-    _add(conn.execute("SELECT DISTINCT ts_code FROM watchlist_items").fetchall())
+    # 1. Prioritize 100% of today's non-ST limit-up stocks so ZT intraday tapes are NEVER missing!
+    _add(
+        conn.execute(
+            "SELECT ts_code FROM limit_up_records WHERE trade_date=? AND is_st=0 ORDER BY lianban_days DESC, COALESCE(seal_amount,0) DESC",
+            (trade_date,),
+        ).fetchall()
+    )
+    # 2. Active Special & SSP pattern surveillance stocks
+    try:
+        _add(
+            conn.execute(
+                "SELECT DISTINCT ts_code FROM special_pool_entries WHERE status IN ('active', 'breakout')"
+            ).fetchall()
+        )
+    except Exception:
+        pass
     _add(conn.execute("SELECT DISTINCT ts_code FROM trade_plans WHERE trade_date=?", (trade_date,)).fetchall())
     _add(
         conn.execute(
-            "SELECT ts_code FROM limit_up_records WHERE trade_date=? AND is_st=0 ORDER BY lianban_days DESC, COALESCE(seal_amount,0) DESC LIMIT 45",
+            "SELECT ts_code FROM broken_board_records WHERE trade_date=? ORDER BY prev_lianban_days DESC, COALESCE(amount_wan,0) DESC LIMIT 35",
             (trade_date,),
         ).fetchall()
     )
     _add(
         conn.execute(
-            "SELECT ts_code FROM broken_board_records WHERE trade_date=? ORDER BY prev_lianban_days DESC, COALESCE(amount_wan,0) DESC LIMIT 25",
+            "SELECT ts_code FROM limit_down_records WHERE trade_date=? ORDER BY continuous_days DESC, COALESCE(amount_wan,0) DESC LIMIT 15",
             (trade_date,),
         ).fetchall()
     )
-    _add(
-        conn.execute(
-            "SELECT ts_code FROM limit_down_records WHERE trade_date=? ORDER BY continuous_days DESC, COALESCE(amount_wan,0) DESC LIMIT 10",
-            (trade_date,),
-        ).fetchall()
-    )
+    _add(conn.execute("SELECT DISTINCT ts_code FROM watchlist_items").fetchall())
     _add(
         conn.execute(
             "SELECT ts_code FROM daily_bars WHERE trade_date=? ORDER BY amount DESC LIMIT 15",

@@ -619,6 +619,74 @@ CREATE TABLE IF NOT EXISTS special_pool_audit_log (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_special_audit_date ON special_pool_audit_log(event_date DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS live_zt_peak_seal (
+    trade_date TEXT NOT NULL,
+    ts_code TEXT NOT NULL,
+    max_seal_amount REAL NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (trade_date, ts_code)
+);
+
+-- ========================
+-- F. V3 实战副驾域 (情绪周期 / 个股锚定图谱 / 实战持仓)
+-- ========================
+CREATE TABLE IF NOT EXISTS market_regime_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    trade_date TEXT NOT NULL,
+    snap_time TEXT NOT NULL,
+    is_final INTEGER NOT NULL DEFAULT 0,
+    regime_phase TEXT NOT NULL DEFAULT 'unknown',
+    regime_label TEXT NOT NULL DEFAULT '',
+    regime_score REAL NOT NULL DEFAULT 50,
+    sub_scores_json TEXT NOT NULL DEFAULT '{}',
+    style_tags_json TEXT NOT NULL DEFAULT '[]',
+    outflow_culprits_json TEXT NOT NULL DEFAULT '[]',
+    inflow_leaders_json TEXT NOT NULL DEFAULT '[]',
+    prev_zt_metrics_json TEXT NOT NULL DEFAULT '{}',
+    action_stance TEXT NOT NULL DEFAULT '',
+    summary_text TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(trade_date, snap_time)
+);
+CREATE INDEX IF NOT EXISTS idx_regime_date_time ON market_regime_snapshots(trade_date DESC, snap_time DESC);
+
+CREATE TABLE IF NOT EXISTS stock_anchor_links (
+    ts_code TEXT NOT NULL,
+    anchor_code TEXT NOT NULL,
+    base_score REAL NOT NULL DEFAULT 0,
+    theme_score REAL NOT NULL DEFAULT 0,
+    entity_score REAL NOT NULL DEFAULT 0,
+    daily_corr REAL NOT NULL DEFAULT 0,
+    leadlag_score REAL NOT NULL DEFAULT 0,
+    lead_mins INTEGER NOT NULL DEFAULT 0,
+    shared_tags_json TEXT NOT NULL DEFAULT '[]',
+    updated_date TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (ts_code, anchor_code)
+);
+CREATE INDEX IF NOT EXISTS idx_anchor_links_code ON stock_anchor_links(ts_code, base_score DESC);
+
+CREATE TABLE IF NOT EXISTS user_anchor_overrides (
+    ts_code TEXT NOT NULL,
+    anchor_code TEXT NOT NULL,
+    action TEXT NOT NULL DEFAULT 'pin', -- 'pin' | 'mute'
+    custom_role TEXT NOT NULL DEFAULT '',
+    remark TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (ts_code, anchor_code)
+);
+
+CREATE TABLE IF NOT EXISTS active_positions (
+    ts_code TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    cost_price REAL NOT NULL DEFAULT 0,
+    position_pct REAL NOT NULL DEFAULT 0,
+    shares INTEGER NOT NULL DEFAULT 0,
+    buy_date TEXT NOT NULL DEFAULT '',
+    thesis TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'holding', -- 'holding' | 'closed'
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 DEFAULT_WATCHLIST_GROUPS = [
@@ -653,6 +721,12 @@ DEFAULT_ALERT_RULES = [
     ("触板封板提醒", "hit_limit_up", '{"near_pct": 0.5}'),
     ("盘中炸板报警", "board_break", '{"min_drop_pct": 1.5}'),
     ("高标核按钮急杀", "nuclear_drop", '{"max_pct": -6.0}'),
+    ("情绪周期盘中切换", "regime_shift", '{"confirm_ticks": 2}'),
+    ("空间最高板炸板预警", "high_board_break", '{"min_lianban": 3}'),
+    ("全市场炸板率飙升", "broken_rate_spike", '{"max_rate": 42.0, "min_total": 20}'),
+    ("持仓锚定股核按钮联防", "anchor_nuclear", '{"max_pct": -4.5, "drop_3m": -3.0}'),
+    ("持仓锚定股炸板/漏单联防", "anchor_break", '{"drop_ratio": 0.5}'),
+    ("持仓锚定股率先脉冲联防", "anchor_surge", '{"min_pct_delta": 3.0, "window_sec": 180}'),
 ]
 
 DEFAULT_BROKER_TEMPLATES = [
@@ -680,6 +754,9 @@ COLUMN_MIGRATIONS = [
     ("limit_up_records", "is_natural_zt", "INTEGER NOT NULL DEFAULT 0"),
     ("limit_up_records", "lu_limit_order", "REAL"),
     ("limit_up_records", "free_float", "REAL"),
+    ("limit_up_records", "board_turnover_amount", "REAL"),
+    ("limit_up_records", "post_seal_turnover_amount", "REAL"),
+    ("limit_up_records", "seal_retain_ratio", "REAL"),
     ("daily_reviews", "kpl_market_score", "REAL"),
     ("daily_reviews", "kpl_hot_sector_note", "TEXT NOT NULL DEFAULT ''"),
     ("daily_reviews", "kpl_hot_stocks_note", "TEXT NOT NULL DEFAULT ''"),
@@ -698,6 +775,17 @@ COLUMN_MIGRATIONS = [
     ("watchlist_groups", "ref_date", "TEXT NOT NULL DEFAULT ''"),
     ("watchlist_groups", "is_pinned", "INTEGER NOT NULL DEFAULT 0"),
     ("watchlist_groups", "meta_json", "TEXT NOT NULL DEFAULT '{}'"),
+    ("special_pool_audit_log", "suite", "TEXT NOT NULL DEFAULT 'special'"),
+    ("trade_plans", "role_type", "TEXT NOT NULL DEFAULT 'watch'"),
+    ("trade_plans", "defense_price", "REAL"),
+    ("trade_plans", "pivot_price", "REAL"),
+    ("trade_plans", "reduce_zone_low", "REAL"),
+    ("trade_plans", "reduce_zone_high", "REAL"),
+    ("trade_plans", "target_price", "REAL"),
+    ("trade_plans", "anchors_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("trade_plans", "scenarios_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("trade_plans", "ai_brief", "TEXT NOT NULL DEFAULT ''"),
+    ("trade_plans", "updated_at", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 

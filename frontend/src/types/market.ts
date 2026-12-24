@@ -184,6 +184,15 @@ export interface LimitUpStock {
   is_natural_zt?: number;
   lu_limit_order?: number | null;
   free_float?: number | null;
+  board_turnover_amount?: number | null;
+  board_turnover_ratio?: number | null;
+  post_seal_turnover_amount?: number | null;
+  seal_retain_ratio?: number | null;
+  seal_to_turnover?: number | null;
+  max_seal_to_turnover?: number | null;
+  seal_to_float_pct?: number | null;
+  max_seal_to_float_pct?: number | null;
+  zt_quality_tag?: string;
   multi_board_tag?: string;
   regulatory?: RegulatoryStatus | null;
 }
@@ -368,6 +377,11 @@ export interface ZtMarker {
   reason: string;
   seal_style: string;
   seal_amount: number | null;
+  lu_limit_order?: number | null;
+  turnover_amount?: number | null;
+  board_turnover_amount?: number | null;
+  seal_retain_ratio?: number | null;
+  zt_quality_tag?: string;
   first_seal_hhmm: string;
   open_times: number;
 }
@@ -408,6 +422,14 @@ export interface StockGeneRecord {
   first_seal_time: string;
   open_times: number;
   seal_amount: number | null;
+  lu_limit_order?: number | null;
+  turnover_amount?: number | null;
+  board_turnover_amount?: number | null;
+  board_turnover_ratio?: number | null;
+  post_seal_turnover_amount?: number | null;
+  seal_retain_ratio?: number | null;
+  seal_to_turnover?: number | null;
+  zt_quality_tag?: string;
   seal_style: string;
   turnover_rate: number | null;
   circ_mv: number | null;
@@ -713,6 +735,7 @@ export interface IntradayResponse {
   trade_date: string;
   pre_close: number | null;
   source?: string;
+  resolution?: '1min' | '5min' | string;
   day_micro?: DayMicroInfo;
   available: boolean;
   points: Array<{
@@ -993,6 +1016,21 @@ export interface SpecialPatternItem {
   vol_sparkline?: SpecialVolumeBar[];
   status?: string;
   detach_reason?: string;
+  zt_seal_amount?: number | null;
+  zt_max_seal_amount?: number | null;
+  zt_seal_retain_pct?: number | null;
+  zt_turnover_wan?: number | null;
+  zt_turnover_yi?: number | null;
+  zt_board_turnover_wan?: number | null;
+  zt_board_turnover_yi?: number | null;
+  zt_board_turnover_pct?: number | null;
+  zt_post_seal_turnover_wan?: number | null;
+  zt_seal_to_turnover?: number | null;
+  zt_seal_to_float_pct?: number | null;
+  zt_open_times?: number;
+  zt_first_seal_hhmm?: string;
+  zt_seal_style?: string;
+  zt_quality_tag?: string;
 }
 
 export interface SspTrackItem {
@@ -1029,6 +1067,21 @@ export interface SspTrackItem {
   reason?: string;
   concepts?: string[];
   vol_sparkline?: SpecialVolumeBar[];
+  zt_seal_amount?: number | null;
+  zt_max_seal_amount?: number | null;
+  zt_seal_retain_pct?: number | null;
+  zt_turnover_wan?: number | null;
+  zt_turnover_yi?: number | null;
+  zt_board_turnover_wan?: number | null;
+  zt_board_turnover_yi?: number | null;
+  zt_board_turnover_pct?: number | null;
+  zt_post_seal_turnover_wan?: number | null;
+  zt_seal_to_turnover?: number | null;
+  zt_seal_to_float_pct?: number | null;
+  zt_open_times?: number;
+  zt_first_seal_hhmm?: string;
+  zt_seal_style?: string;
+  zt_quality_tag?: string;
 }
 
 export interface SpecialAuditLogItem {
@@ -1092,4 +1145,483 @@ export interface SpecialBacktestResponse {
     ret_3d_max: number;
     hit_zt_3d: boolean;
   }>;
+}
+
+export interface NormalPatternConfig {
+  zt_lookback_days: number;
+  max_prior_lianban: number;
+  min_body_pct: number;
+  max_body_pct: number;
+  max_drop_pct: number;
+  max_upper_shadow_yin: number;
+  max_shrink_ratio: number;
+  max_bounce_days: number;
+  max_bounce_ratio: number;
+  max_bounce_vs_peak: number;
+  min_amount_yi: number;
+  exclude_st: boolean;
+  exclude_leaky_zt: boolean;
+  use_projected_vol_intraday: boolean;
+  rollover_time: string;
+  ssn_auto_min_grade: 'S' | 'A' | 'ALL' | string;
+  ssn_expire_track_days: number;
+  ssn_expire_zt_days: number;
+  ssn_remove_on_breakdown: boolean;
+  ssn_breakdown_pct: number;
+}
+
+export interface NormalWindowStatus {
+  today: string;
+  now_time: string;
+  is_trading_day: boolean;
+  market_phase: string;
+  is_live_session: boolean;
+  phase: string;
+  phase_label: string;
+  normal_open: boolean;
+  is_live_scan: boolean;
+  active_date: string;
+  rollover_time: string;
+  vol_progress_ratio: number;
+  normal_sa_count?: number;
+  normal_count?: number;
+  ssn_count?: number;
+}
+
+export interface NormalPatternItem {
+  id?: number;
+  ts_code: string;
+  name: string;
+  industry: string;
+  board_type: string;
+  circ_mv?: number | null;
+  reason?: string;
+  concepts?: string[];
+  trade_date: string;
+  last_zt_date: string;
+  days_since_zt?: number;
+  zt_count_window?: number;
+  max_lb_window?: number;
+  peak_vol_date: string;
+  days_after_peak?: number;
+  today_vol_raw?: number;
+  today_vol_eff?: number;
+  is_projected_vol?: boolean;
+  shrink_ratio: number;
+  shrink_pct: number;
+  raw_shrink_pct?: number;
+  bounce_days?: number;
+  close: number;
+  low?: number;
+  pct_chg: number;
+  amount_yi?: number;
+  body_pct: number;
+  amp_pct?: number;
+  upper_shadow_pct?: number;
+  lower_shadow_pct?: number;
+  subtype_code: 'N1' | 'N2' | 'N3' | 'N4' | string;
+  subtype_label: string;
+  subtype_short?: string;
+  matched_subtypes?: string[];
+  hold_zt_open?: boolean;
+  dist_zt_open_pct?: number | null;
+  pos_tag?: string;
+  theme_resonance?: boolean;
+  ma5?: number | null;
+  ma10?: number | null;
+  pattern_score: number;
+  pattern_grade: 'S' | 'A' | 'B' | string;
+  vol_sparkline?: SpecialVolumeBar[];
+  status?: string;
+  detach_reason?: string;
+  zt_seal_amount?: number | null;
+  zt_max_seal_amount?: number | null;
+  zt_seal_retain_pct?: number | null;
+  zt_turnover_wan?: number | null;
+  zt_turnover_yi?: number | null;
+  zt_board_turnover_wan?: number | null;
+  zt_board_turnover_yi?: number | null;
+  zt_board_turnover_pct?: number | null;
+  zt_post_seal_turnover_wan?: number | null;
+  zt_seal_to_turnover?: number | null;
+  zt_seal_to_float_pct?: number | null;
+  zt_open_times?: number;
+  zt_first_seal_hhmm?: string;
+  zt_seal_style?: string;
+  zt_quality_tag?: string;
+}
+
+export interface SsnTrackItem {
+  id: number;
+  ts_code: string;
+  name: string;
+  industry: string;
+  board_type: string;
+  first_normal_date: string;
+  latest_normal_date: string;
+  entered_ssn_date: string;
+  last_zt_date: string;
+  peak_vol_date: string;
+  trigger_close: number;
+  trigger_low: number;
+  body_pct: number;
+  shrink_pct: number;
+  hit_count: number;
+  pattern_grade: string;
+  pattern_score: number;
+  status: 'active' | 'breakout' | 'removed' | string;
+  current_price: number | null;
+  current_pct_chg: number | null;
+  current_amount_yi?: number | null;
+  volume_ratio?: number | null;
+  is_live_surge: boolean;
+  is_live_zt: boolean;
+  gain_since_trigger: number | null;
+  days_since_zt: number;
+  days_remaining: number;
+  days_tracked: number;
+  subtype_code?: string;
+  subtype_label?: string;
+  subtype_short?: string;
+  pos_tag?: string;
+  theme_resonance?: boolean;
+  reason?: string;
+  concepts?: string[];
+  vol_sparkline?: SpecialVolumeBar[];
+  zt_seal_amount?: number | null;
+  zt_max_seal_amount?: number | null;
+  zt_seal_retain_pct?: number | null;
+  zt_turnover_wan?: number | null;
+  zt_turnover_yi?: number | null;
+  zt_board_turnover_wan?: number | null;
+  zt_board_turnover_yi?: number | null;
+  zt_board_turnover_pct?: number | null;
+  zt_post_seal_turnover_wan?: number | null;
+  zt_seal_to_turnover?: number | null;
+  zt_seal_to_float_pct?: number | null;
+  zt_open_times?: number;
+  zt_first_seal_hhmm?: string;
+  zt_seal_style?: string;
+  zt_quality_tag?: string;
+}
+
+export interface NormalDashboardState {
+  window: NormalWindowStatus;
+  config: NormalPatternConfig;
+  is_historical_view: boolean;
+  view_date: string;
+  scan_meta: {
+    candidate_count: number;
+    elapsed_ms: number;
+    vol_progress_ratio: number;
+  };
+  summary: {
+    normal_count: number;
+    normal_s_grade: number;
+    normal_sa_grade: number;
+    detached_count: number;
+    ssn_count: number;
+    ssn_surge_count: number;
+    ssn_breakout_count: number;
+    subtype_counts: Record<string, number>;
+  };
+  normal_items: NormalPatternItem[];
+  detached_items: NormalPatternItem[];
+  ssn_items: SsnTrackItem[];
+  audit_log: SpecialAuditLogItem[];
+}
+
+export interface NormalBacktestBucket {
+  count: number;
+  win_1d_pct: number;
+  avg_1d_close: number;
+  avg_1d_high: number;
+  avg_3d_max: number;
+  zt_3d_rate: number;
+}
+
+export interface NormalBacktestResponse {
+  start_date: string;
+  end_date: string;
+  days: number;
+  total_signals: number;
+  elapsed_ms: number;
+  metrics: {
+    all: NormalBacktestBucket;
+    sa_grade: NormalBacktestBucket;
+    s_grade: NormalBacktestBucket;
+    N1: NormalBacktestBucket;
+    N2: NormalBacktestBucket;
+    N3: NormalBacktestBucket;
+    N4: NormalBacktestBucket;
+  };
+  samples: Array<{
+    trade_date: string;
+    ts_code: string;
+    name: string;
+    pattern_grade: string;
+    pattern_score: number;
+    subtype_code: string;
+    subtype_label: string;
+    body_pct: number;
+    shrink_pct: number;
+    pos_tag: string;
+    zt_quality_tag?: string;
+    entry_price: number;
+    ret_1d_close: number;
+    ret_1d_high: number;
+    ret_3d_max: number;
+    hit_zt_3d: boolean;
+  }>;
+}
+
+// === V3 P0: Data Health Matrix ===
+export interface DataHealthLayer {
+  status: 'ok' | 'partial' | 'missing' | string;
+  count: number;
+  label: string;
+}
+
+export interface DataHealthMatrixResponse {
+  overall: 'ok' | 'degraded' | 'critical' | string;
+  days: number;
+  gap_count: number;
+  gaps: Array<{ trade_date: string; missing: string[]; partial: string[] }>;
+  matrix: Array<{
+    trade_date: string;
+    status: 'ok' | 'degraded' | 'critical' | string;
+    layers: Record<string, DataHealthLayer>;
+  }>;
+  ai_configured: boolean;
+  ai_model: string;
+  tushare_configured: boolean;
+}
+
+// === V3 P1: Real-Time Market Regime & Sentiment Cycle ===
+export interface MoneyflowItem {
+  code?: string;
+  ts_code?: string;
+  name: string;
+  price?: number;
+  pct_chg: number | null;
+  net_yi: number;
+  net_rate: number;
+  lead_stock?: string;
+}
+
+export interface MarketRegimeInfo {
+  phase: 'ice' | 'repair' | 'ferment' | 'climax' | 'divergence' | 'ebb' | string;
+  raw_phase: string;
+  just_shifted: boolean;
+  is_double_ice: boolean;
+  label: string;
+  badge: string;
+  color: string;
+  score: number;
+  prev_score: number | null;
+  score_delta: number | null;
+  sub_scores: Record<string, number>;
+  max_total_pct: number;
+  max_single_pct: number;
+  action_stance: string;
+  style_tags: string[];
+  summary_line: string;
+}
+
+export interface MarketRegimeResponse {
+  trade_date: string;
+  is_live: boolean;
+  session_phase: string;
+  snap_time: string;
+  elapsed_ms: number;
+  regime: MarketRegimeInfo;
+  metrics: {
+    trade_date: string;
+    indices: Array<{ ts_code: string; name: string; close: number; pct_chg: number; amount: number }>;
+    sh_pct: number;
+    cyb_pct: number;
+    kc_pct: number;
+    zz1000_pct: number;
+    total_amount_yi: number;
+    projected_amount_yi: number | null;
+    avg_5d_amount_yi: number;
+    vol_ratio_5d: number;
+    up_count: number;
+    down_count: number;
+    flat_count: number;
+    red_ratio: number;
+    zt_count: number;
+    broken_count: number;
+    broken_rate: number;
+    dt_count: number;
+    max_board: number;
+    lianban_count: number;
+    p1to2_num: number;
+    p1to2_den: number;
+    p1to2_rate: number;
+    p2to3_num: number;
+    p2to3_den: number;
+    p2to3_rate: number;
+    prev_zt_avg_pct: number | null;
+    prev_zt_open_avg_pct: number | null;
+    prev_zt_red_rate: number | null;
+    prev_zt_scissors: number | null;
+    prev_lb_avg_pct: number | null;
+    nuclear_count: number;
+    nuclear_list: Array<{ ts_code: string; name: string; prev_lb: number; pct_chg: number; industry: string }>;
+    top_themes: Array<{ name: string; count: number; max_lb: number }>;
+    top_zt: Array<any>;
+  };
+  moneyflow: {
+    source: string;
+    ind_inflow: MoneyflowItem[];
+    ind_outflow: MoneyflowItem[];
+    stock_inflow: MoneyflowItem[];
+    stock_outflow: MoneyflowItem[];
+  };
+  hot_money: Array<{ hm_name: string; ts_code: string; ts_name: string; net_wan: number }>;
+}
+
+export interface RegimeBriefResponse {
+  ok: boolean;
+  trade_date: string;
+  checkpoint: string;
+  checkpoint_label: string;
+  used_llm: boolean;
+  model: string;
+  regime: MarketRegimeInfo;
+  content: string;
+}
+
+// === V3 P2: Five-Role Stock Anchor Graph ===
+export interface AnchorStockItem {
+  ts_code: string;
+  name: string;
+  industry: string;
+  board: string;
+  circ_mv: number;
+  price: number;
+  pct_chg: number;
+  avg_amt_5d_yi: number;
+  ret_5d: number;
+  above_ma10: boolean;
+  max_lb_5d: number;
+  is_zt: boolean;
+  is_zb: boolean;
+  is_dt: boolean;
+  first_seal_time: string;
+  seal_amount_wan: number | null;
+  open_times: number;
+  status_tag: string;
+  base_score: number;
+  theme_score: number;
+  entity_score: number;
+  daily_corr: number;
+  leadlag_score: number;
+  lead_mins: number;
+  shared_tags: string[];
+  role: string;
+  role_label: string;
+  role_short: string;
+  role_icon: string;
+  role_color: string;
+  is_pinned: boolean;
+  remark: string;
+}
+
+export interface StockAnchorsResponse {
+  ts_code: string;
+  name: string;
+  industry: string;
+  trade_date: string;
+  is_live: boolean;
+  anchors: AnchorStockItem[];
+  elapsed_ms: number;
+}
+
+export interface AnchorOverlayResponse {
+  ts_code: string;
+  anchor_code: string;
+  anchor_name: string;
+  trade_date: string;
+  anchor_first_seal: string;
+  anchor_open_times: number;
+  points: Array<{ time: string; main_pct: number | null; anchor_pct: number | null }>;
+}
+
+// === V3 P3: Holding Risk Cockpit & Scenario Combat Plans ===
+export interface ScenarioItem {
+  id: string;
+  title: string;
+  trigger: string;
+  action: string;
+  bias: 'reduce_profit' | 'neutral' | 'stop_loss' | 'buy' | string;
+}
+
+export interface CombatPlanCard {
+  id: number;
+  trade_date: string;
+  ts_code: string;
+  name: string;
+  plan_type: string;
+  role_type: 'holding' | 'watch' | string;
+  buy_condition: string;
+  abort_condition: string;
+  target_position_pct: number | null;
+  status: string;
+  defense_price: number | null;
+  pivot_price: number | null;
+  reduce_zone_low: number | null;
+  reduce_zone_high: number | null;
+  target_price: number | null;
+  anchors: Array<{
+    ts_code: string;
+    name: string;
+    role: string;
+    role_label: string;
+    role_icon: string;
+    pct_chg: number;
+    live_price?: number | null;
+    live_pct?: number | null;
+    status_tag: string;
+    lead_mins?: number;
+  }>;
+  scenarios: ScenarioItem[];
+  ai_brief: string;
+  current_price: number;
+  pct_chg: number;
+  trigger_state: 'normal' | 'breach_defense' | 'in_reduce_zone' | string;
+}
+
+export interface ActivePositionItem {
+  ts_code: string;
+  name: string;
+  cost_price: number;
+  position_pct: number;
+  shares: number;
+  buy_date: string;
+  thesis: string;
+  status: string;
+  current_price: number;
+  pct_chg: number;
+  pnl_pct: number | null;
+  overweight: boolean;
+  trigger_state: 'normal' | 'breach_defense' | 'in_reduce_zone' | string;
+  trigger_msg: string;
+  plan?: CombatPlanCard | null;
+}
+
+export interface CombatCockpitResponse {
+  trade_date: string;
+  regime: MarketRegimeInfo;
+  risk: {
+    level: 'green' | 'amber' | 'red' | string;
+    total_position_pct: number;
+    max_total_pct: number;
+    max_single_held: number;
+    max_single_pct: number;
+    alerts: string[];
+  };
+  positions: ActivePositionItem[];
+  plans: CombatPlanCard[];
 }

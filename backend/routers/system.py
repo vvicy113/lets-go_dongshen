@@ -83,6 +83,118 @@ def api_coverage():
         return get_data_coverage(conn)
 
 
+@router.get("/health-matrix")
+def api_health_matrix(days: int = 5):
+    """Return per-day data integrity matrix across the last N completed trading days."""
+    import datetime
+
+    now = datetime.datetime.now()
+    today_iso = now.date().isoformat()
+    include_today = now.strftime("%H:%M") >= "15:40"
+    days_n = max(1, min(15, int(days)))
+
+    with db_session() as conn:
+        cmp_op = "<=" if include_today else "<"
+        cal_rows = conn.execute(
+            f"SELECT cal_date FROM trade_calendar WHERE is_open=1 AND cal_date {cmp_op} ? ORDER BY cal_date DESC LIMIT ?",
+            (today_iso, days_n),
+        ).fetchall()
+        dates = [r["cal_date"] for r in cal_rows]
+        if not dates:
+            rows_fb = conn.execute(
+                "SELECT DISTINCT trade_date FROM market_daily_stats ORDER BY trade_date DESC LIMIT ?",
+                (days_n,),
+            ).fetchall()
+            dates = [r["trade_date"] for r in rows_fb]
+
+        matrix = []
+        gaps = []
+        for td in dates:
+            bars = conn.execute("SELECT COUNT(*) FROM daily_bars WHERE trade_date=?", (td,)).fetchone()[0]
+            st = conn.execute(
+                "SELECT total_amount, up_count, down_count, zt_count, broken_count FROM market_daily_stats WHERE trade_date=?",
+                (td,),
+            ).fetchone()
+            zt = conn.execute("SELECT COUNT(*) FROM limit_up_records WHERE trade_date=? AND is_st=0", (td,)).fetchone()[0]
+            zt_bt = conn.execute(
+                "SELECT COUNT(*) FROM limit_up_records WHERE trade_date=? AND is_st=0 AND board_turnover_amount IS NOT NULL",
+                (td,),
+            ).fetchone()[0]
+            zb = conn.execute("SELECT COUNT(*) FROM broken_board_records WHERE trade_date=?", (td,)).fetchone()[0]
+            dt = conn.execute("SELECT COUNT(*) FROM limit_down_records WHERE trade_date=?", (td,)).fetchone()[0]
+            mf = conn.execute("SELECT COUNT(*) FROM moneyflow_daily WHERE trade_date=?", (td,)).fetchone()[0]
+            lhb = conn.execute("SELECT COUNT(*) FROM dragon_tiger_records WHERE trade_date=?", (td,)).fetchone()[0]
+            auc = conn.execute("SELECT COUNT(*) FROM kpl_auction_records WHERE trade_date=?", (td,)).fetchone()[0]
+
+            s_bars = "ok" if bars >= 3000 else ("partial" if bars > 0 else "missing")
+            s_stats = (
+                "ok"
+                if (st and (st["total_amount"] or 0) > 0 and ((st["up_count"] or 0) + (st["down_count"] or 0)) > 0)
+                else ("partial" if st else "missing")
+            )
+            s_zt = "ok" if zt > 0 else "missing"
+            s_zbdt = "ok" if (zb > 0 or dt > 0) else "missing"
+            s_mf = "ok" if mf >= 1000 else ("partial" if mf > 0 else "missing")
+            s_lhb = "ok" if lhb > 0 else "missing"
+            s_auc = "ok" if auc > 0 else "missing"
+            s_seal = (
+                "ok"
+                if (zt == 0 or zt_bt >= max(1, int(zt * 0.7)))
+                else ("partial" if zt_bt > 0 else "missing")
+            )
+
+            layers = {
+                "daily_bars": {"status": s_bars, "count": bars, "label": "全A日K"},
+                "market_stats": {"status": s_stats, "count": int((st["up_count"] or 0) + (st["down_count"] or 0)) if st else 0, "label": "涨跌概览"},
+                "limit_up": {"status": s_zt, "count": zt, "label": "涨停池"},
+                "broken_dt": {"status": s_zbdt, "count": zb + dt, "label": "炸板/跌停"},
+                "moneyflow": {"status": s_mf, "count": mf, "label": "主力资金"},
+                "lhb": {"status": s_lhb, "count": lhb, "label": "龙虎榜"},
+                "kpl_auction": {"status": s_auc, "count": auc, "label": "开盘啦竞价"},
+                "zt_seal_metrics": {"status": s_seal, "count": zt_bt, "label": "板上成交/封单"},
+            }
+            missing_keys = [v["label"] for v in layers.values() if v["status"] == "missing"]
+            partial_keys = [v["label"] for v in layers.values() if v["status"] == "partial"]
+            day_status = "ok" if (not missing_keys and not partial_keys) else ("critical" if s_bars == "missing" or s_zt == "missing" else "degraded")
+            if missing_keys or partial_keys:
+                gaps.append({"trade_date": td, "missing": missing_keys, "partial": partial_keys})
+            matrix.append({"trade_date": td, "status": day_status, "layers": layers})
+
+        ai_rows = dict(
+            conn.execute(
+                "SELECT key, value FROM app_settings WHERE key IN ('ai_provider_base_url', 'ai_model', 'ai_api_key', 'tushare_token')"
+            ).fetchall()
+        )
+        overall = "ok"
+        if any(m["status"] == "critical" for m in matrix):
+            overall = "critical"
+        elif any(m["status"] == "degraded" for m in matrix):
+            overall = "degraded"
+
+    return {
+        "overall": overall,
+        "days": days_n,
+        "gap_count": len(gaps),
+        "gaps": gaps,
+        "matrix": matrix,
+        "ai_configured": bool((ai_rows.get("ai_api_key") or "").strip()),
+        "ai_model": (ai_rows.get("ai_model") or "deepseek-chat").strip() or "deepseek-chat",
+        "tushare_configured": bool((ai_rows.get("tushare_token") or "").strip()),
+    }
+
+
+class BackfillRecentRequest(BaseModel):
+    days: int = 3
+
+
+@router.post("/backfill-recent")
+def api_backfill_recent(req: BackfillRecentRequest, background_tasks: BackgroundTasks):
+    days_n = max(1, min(10, int(req.days)))
+    job_id = _create_job("heal_recent_gaps", f"近 {days_n} 个交易日数据缺口巡检与自愈已启动")
+    background_tasks.add_task(_run_job_wrapper, job_id, auto_scheduler.heal_recent_gaps_sync, days=days_n)
+    return {"job_id": job_id, "status": "queued"}
+
+
 class ImportTriggerRequest(BaseModel):
     datas_dir: Optional[str] = None
 

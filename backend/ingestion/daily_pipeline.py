@@ -300,11 +300,14 @@ def run_post_market_main_pipeline(
             conn.commit()
 
         from backend.ingestion.minute_extractor import archive_daily_minutes_free
+        from backend.core.zt_metrics import enrich_limit_up_day_metrics
         if dates_to_sync:
             if progress_cb:
-                progress_cb(82, f"[15:35主归档] 免费采集落盘 {dates_to_sync[-1]} 核心股池 1min 分时...")
-            m_arch = archive_daily_minutes_free(conn, dates_to_sync[-1], max_stocks=80)
+                progress_cb(82, f"[15:35主归档] 免费采集落盘 {dates_to_sync[-1]} 全量涨停+核心股池 1min 分时...")
+            m_arch = archive_daily_minutes_free(conn, dates_to_sync[-1], max_stocks=240)
             summary["minutes_archived"] = m_arch.get("archived", 0)
+            for d in dates_to_sync:
+                enrich_limit_up_day_metrics(conn, d, allow_remote_5min=False)
 
         if progress_cb:
             progress_cb(90, "[15:35主归档] 正在重算全市场情绪与官方炸板统计...")

@@ -4,8 +4,10 @@ import {
   ArrowUpRight,
   BarChart3,
   Clock,
+  Compass,
   Flame,
   History,
+  Leaf,
   Lock,
   Radio,
   RefreshCw,
@@ -30,8 +32,9 @@ import type {
   SspTrackItem,
   StockChartBundle,
 } from '../types/market';
-import { boardBadgeMeta, fmtPct, pctColorClass } from '../utils/format';
+import { boardBadgeMeta, fmtPct, fmtSealWan, pctColorClass } from '../utils/format';
 import { KlineChartCanvas } from './KlineChartCanvas';
+import { NormalPatternPanel } from './NormalPatternPanel';
 
 interface SpecialPatternPageProps {
   tradeDate: string;
@@ -91,6 +94,13 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
   onSendToRadar,
   onGroupsChanged,
 }) => {
+  const [suite, setSuite] = useState<'special' | 'normal'>('special');
+  const [normalCounts, setNormalCounts] = useState<{
+    normalSa: number;
+    normalAll: number;
+    ssn: number;
+    ssnSurge: number;
+  }>({ normalSa: 0, normalAll: 0, ssn: 0, ssnSurge: 0 });
   const [state, setState] = useState<SpecialDashboardState | null>(null);
   const [loading, setLoading] = useState(false);
   const [scanning, setScanning] = useState(false);
@@ -98,7 +108,7 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
   const [countdown, setCountdown] = useState<number>(0);
 
   // Filters
-  const [specialFilter, setSpecialFilter] = useState<'all' | 'S' | 'hold' | 'lower' | 'strict'>('all');
+  const [specialFilter, setSpecialFilter] = useState<'all' | 'S' | 'strong_seal' | 'hold' | 'lower' | 'strict'>('all');
   const [sspFilter, setSspFilter] = useState<'all' | 'surge' | 'breakout' | 'expiring'>('all');
   const [searchKw, setSearchKw] = useState('');
   const [showDetached, setShowDetached] = useState(true);
@@ -159,6 +169,33 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
     loadState(false);
   }, [loadState]);
 
+  // Fetch lightweight Normal & SSN counts for Suite Switcher badge
+  useEffect(() => {
+    let alive = true;
+    api
+      .getNormalWindow()
+      .then((res) => {
+        if (!alive) return;
+        setNormalCounts((prev) => ({
+          ...prev,
+          normalSa: res.normal_sa_count ?? prev.normalSa,
+          normalAll: res.normal_count ?? prev.normalAll,
+          ssn: res.ssn_count ?? prev.ssn,
+        }));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [tradeDate]);
+
+  const handleNormalCountsUpdate = useCallback(
+    (counts: { normalSa: number; normalAll: number; ssn: number; ssnSurge: number }) => {
+      setNormalCounts(counts);
+    },
+    [],
+  );
+
   // 1-second local countdown timer while morning_locked; auto-refreshes at 14:00:00!
   useEffect(() => {
     if (!state || state.window.phase !== 'morning_locked') return;
@@ -176,7 +213,7 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
 
   // Auto-refresh every 30s during LIVE 14:00-15:00 window OR morning SSP tracking during live session
   useEffect(() => {
-    if (!state || state.is_historical_view) return;
+    if (suite !== 'special' || !state || state.is_historical_view) return;
     const needPoll =
       (state.window.is_live_scan && activeSubTab === 'special') ||
       (state.window.is_live_session && activeSubTab === 'ssp');
@@ -185,7 +222,7 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
       loadState(state.window.is_live_scan && activeSubTab === 'special');
     }, 30000);
     return () => clearInterval(t);
-  }, [state?.window.is_live_scan, state?.window.is_live_session, state?.is_historical_view, activeSubTab, loadState]);
+  }, [suite, state?.window.is_live_scan, state?.window.is_live_session, state?.is_historical_view, activeSubTab, loadState]);
 
   // Load right-side K-line preview bundle when previewCode changes
   useEffect(() => {
@@ -234,6 +271,13 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
   const filteredSpecial = useMemo(() => {
     let list = [...(state?.special_items || [])];
     if (specialFilter === 'S') list = list.filter((x) => x.pattern_grade === 'S');
+    else if (specialFilter === 'strong_seal')
+      list = list.filter(
+        (x) =>
+          x.zt_quality_tag === '巨单强封' ||
+          x.zt_quality_tag === '强封锁筹' ||
+          (x.zt_max_seal_amount ?? 0) >= 10000,
+      );
     else if (specialFilter === 'hold') list = list.filter((x) => x.hold_zt_open);
     else if (specialFilter === 'lower') list = list.filter((x) => x.doji_shape === '长下影探底星');
     else if (specialFilter === 'strict') list = list.filter((x) => (x.bounce_days ?? 0) === 0);
@@ -272,6 +316,7 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
 
   // Keyboard ↑/↓ rapid preview flipping inside Special / SSP list!
   useEffect(() => {
+    if (suite !== 'special') return;
     const activeList = activeSubTab === 'special' ? filteredSpecial : activeSubTab === 'ssp' ? filteredSsp : [];
     if (activeList.length === 0) return;
     const onKey = (e: KeyboardEvent) => {
@@ -288,7 +333,7 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeSubTab, filteredSpecial, filteredSsp, previewCode]);
+  }, [suite, activeSubTab, filteredSpecial, filteredSsp, previewCode]);
 
   const specialQueue: QueueItem[] = useMemo(
     () =>
@@ -371,6 +416,77 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
 
   return (
     <div className="max-w-[2460px] mx-auto space-y-3">
+      {/* Top Pattern Suite Switcher: Special & SSP vs Normal & SSN */}
+      <div className="rounded-xl bg-terminal-surface/95 border border-terminal-border px-3 py-2 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            onClick={() => setSuite('special')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition border ${
+              suite === 'special'
+                ? 'bg-amber-500/20 text-amber-100 border-amber-500/55 shadow-sm shadow-amber-500/10'
+                : 'bg-terminal-bg/80 text-slate-400 border-terminal-border hover:text-slate-200 hover:border-slate-600'
+            }`}
+          >
+            <Zap className={`w-4 h-4 ${suite === 'special' ? 'text-amber-400' : 'text-slate-500'}`} />
+            <span>Special &amp; SSP</span>
+            <span className="text-[10px] font-normal text-slate-400 hidden sm:inline">
+              缩量十字星 · 14:00开放
+            </span>
+            <span className="inline-flex items-center gap-1 font-mono text-[10px] px-1.5 py-0.5 rounded bg-terminal-bg/90 border border-terminal-border/80">
+              <span className="text-amber-300">{state?.summary.special_count ?? 0}</span>
+              <span className="text-slate-600">/</span>
+              <span className="text-cyan-300">SSP {state?.summary.ssp_count ?? 0}</span>
+            </span>
+          </button>
+
+          <button
+            onClick={() => setSuite('normal')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition border ${
+              suite === 'normal'
+                ? 'bg-emerald-500/20 text-emerald-100 border-emerald-500/55 shadow-sm shadow-emerald-500/10'
+                : 'bg-terminal-bg/80 text-slate-400 border-terminal-border hover:text-slate-200 hover:border-slate-600'
+            }`}
+          >
+            <Leaf className={`w-4 h-4 ${suite === 'normal' ? 'text-emerald-400' : 'text-slate-500'}`} />
+            <span>Normal &amp; SSN</span>
+            <span className="text-[10px] font-normal text-slate-400 hidden sm:inline">
+              普通缩量回调 · 全天开放
+            </span>
+            <span className="inline-flex items-center gap-1 font-mono text-[10px] px-1.5 py-0.5 rounded bg-terminal-bg/90 border border-terminal-border/80">
+              <span className="text-emerald-300">S+A {normalCounts.normalSa}</span>
+              <span className="text-slate-600">/</span>
+              <span className="text-blue-300 inline-flex items-center gap-0.5">
+                <Compass className="w-2.5 h-2.5" />
+                SSN {normalCounts.ssn}
+              </span>
+              {normalCounts.ssnSurge > 0 && (
+                <span className="ml-0.5 px-1 rounded bg-red-500/25 text-red-300 font-bold">
+                  🔥{normalCounts.ssnSurge}
+                </span>
+              )}
+            </span>
+          </button>
+        </div>
+
+        <div className="hidden lg:flex items-center gap-2 text-[11px] text-slate-500">
+          <span className="px-2 py-0.5 rounded bg-terminal-bg border border-terminal-border/70">
+            互斥分层：实体 &lt;1.0% → <b className="text-amber-300">Special / SSP</b> · 实体 ≥1.0% 低位缩量回调 →{' '}
+            <b className="text-emerald-300">Normal / SSN</b>
+          </span>
+        </div>
+      </div>
+
+      {suite === 'normal' ? (
+        <NormalPatternPanel
+          tradeDate={tradeDate}
+          onOpenStock={onOpenStock}
+          onOpenConcept={onOpenConcept}
+          onSendToRadar={onSendToRadar}
+          onGroupsChanged={onGroupsChanged}
+          onCountsUpdate={handleNormalCountsUpdate}
+        />
+      ) : (
+        <>
       {/* Top Status & Discipline Banner */}
       <div className="rounded-xl bg-terminal-surface border border-terminal-border p-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
@@ -777,6 +893,7 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
                           [
                             ['all', `全部 (${state?.special_items.length ?? 0})`],
                             ['S', `仅S级 (${state?.summary.special_s_grade ?? 0})`],
+                            ['strong_seal', '强封大单基因'],
                             ['hold', '守起涨位'],
                             ['lower', '长下影星'],
                             ['strict', '纯阶梯缩量'],
@@ -886,6 +1003,63 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
                                     </div>
                                   )}
                                 </div>
+
+                                {/* Prior ZT Board Quality Strip (最大封单 / 收盘封单留存 / 涨停额 / 板上成交) */}
+                                {(item.zt_max_seal_amount != null ||
+                                  item.zt_seal_amount != null ||
+                                  item.zt_turnover_wan != null ||
+                                  item.zt_board_turnover_wan != null) && (
+                                  <div className="flex items-center gap-2 text-[10px] font-mono text-slate-400 flex-wrap pt-0.5">
+                                    {item.zt_quality_tag && (
+                                      <span
+                                        className={`px-1 py-0.2 rounded border font-sans ${
+                                          item.zt_quality_tag === '巨单强封' || item.zt_quality_tag === '强封锁筹'
+                                            ? 'bg-red-500/18 text-red-200 border-red-500/40'
+                                            : item.zt_quality_tag === '撤单漏单' || item.zt_quality_tag === '放量烂板'
+                                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                            : 'bg-terminal-bg text-slate-300 border-terminal-border'
+                                        }`}
+                                      >
+                                        {item.zt_quality_tag}
+                                      </span>
+                                    )}
+                                    <span>
+                                      最高封{' '}
+                                      <b
+                                        className={
+                                          (item.zt_max_seal_amount ?? 0) >= 10000 ? 'text-red-300' : 'text-amber-300'
+                                        }
+                                      >
+                                        {fmtSealWan(item.zt_max_seal_amount)}
+                                      </b>
+                                    </span>
+                                    <span>
+                                      收封 <b className="text-slate-200">{fmtSealWan(item.zt_seal_amount)}</b>
+                                      {item.zt_seal_retain_pct != null && (
+                                        <span
+                                          className={`ml-0.5 ${
+                                            item.zt_seal_retain_pct < 25 ? 'text-emerald-400' : 'text-slate-500'
+                                          }`}
+                                        >
+                                          ({item.zt_seal_retain_pct.toFixed(0)}%)
+                                        </span>
+                                      )}
+                                    </span>
+                                    <span>
+                                      涨停额 <b className="text-slate-200">{fmtSealWan(item.zt_turnover_wan)}</b>
+                                    </span>
+                                    {item.zt_board_turnover_wan != null && item.zt_board_turnover_wan > 0 && (
+                                      <span>
+                                        板上 <b className="text-cyan-300">{fmtSealWan(item.zt_board_turnover_wan)}</b>
+                                        {item.zt_board_turnover_pct != null && (
+                                          <span className="text-slate-500 ml-0.5">
+                                            ({item.zt_board_turnover_pct.toFixed(0)}%)
+                                          </span>
+                                        )}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
                               </div>
 
                               {/* Center: Volume Sparkline */}
@@ -1070,6 +1244,40 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
                                   <span>·</span>
                                   <span>末涨停 {item.last_zt_date.slice(5)}</span>
                                 </div>
+
+                                {(item.zt_max_seal_amount != null ||
+                                  item.zt_seal_amount != null ||
+                                  item.zt_board_turnover_wan != null) && (
+                                  <div className="flex items-center gap-2 text-[10px] font-mono text-slate-400 flex-wrap">
+                                    {item.zt_quality_tag && (
+                                      <span
+                                        className={`px-1 rounded border font-sans ${
+                                          item.zt_quality_tag === '巨单强封' || item.zt_quality_tag === '强封锁筹'
+                                            ? 'bg-red-500/15 text-red-200 border-red-500/40'
+                                            : item.zt_quality_tag === '撤单漏单' || item.zt_quality_tag === '放量烂板'
+                                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                            : 'bg-terminal-bg text-slate-300 border-terminal-border'
+                                        }`}
+                                      >
+                                        {item.zt_quality_tag}
+                                      </span>
+                                    )}
+                                    <span>
+                                      最高封 <b className="text-red-300">{fmtSealWan(item.zt_max_seal_amount)}</b>
+                                    </span>
+                                    <span>
+                                      收封 <b className="text-amber-300">{fmtSealWan(item.zt_seal_amount)}</b>
+                                    </span>
+                                    <span>
+                                      涨停额 <b className="text-slate-200">{fmtSealWan(item.zt_turnover_wan)}</b>
+                                    </span>
+                                    {item.zt_board_turnover_wan != null && item.zt_board_turnover_wan > 0 && (
+                                      <span>
+                                        板上 <b className="text-cyan-300">{fmtSealWan(item.zt_board_turnover_wan)}</b>
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
                               </div>
 
                               {/* Expiration Countdown Bar */}
@@ -1166,35 +1374,82 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
                       </button>
                     </div>
 
-                    {/* Pattern Anatomy Card */}
-                    {(activePreviewSpecial || activePreviewSsp) && (
-                      <div className="grid grid-cols-4 gap-2 text-[11px] font-mono">
-                        <div className="rounded-lg bg-terminal-bg border border-terminal-border p-2">
-                          <div className="text-[10px] text-slate-500">十字星实体</div>
-                          <div className="text-sm font-bold text-amber-300">
-                            {(activePreviewSpecial?.body_pct ?? activePreviewSsp?.body_pct ?? 0).toFixed(2)}%
+                    {/* Pattern Anatomy Card + Prior ZT Board Quality Anatomy */}
+                    {(activePreviewSpecial || activePreviewSsp) && (() => {
+                      const ap = activePreviewSpecial || activePreviewSsp!;
+                      return (
+                        <div className="space-y-1.5">
+                          <div className="grid grid-cols-4 gap-2 text-[11px] font-mono">
+                            <div className="rounded-lg bg-terminal-bg border border-terminal-border p-2">
+                              <div className="text-[10px] text-slate-500">十字星实体</div>
+                              <div className="text-sm font-bold text-amber-300">
+                                {(ap.body_pct ?? 0).toFixed(2)}%
+                              </div>
+                            </div>
+                            <div className="rounded-lg bg-terminal-bg border border-terminal-border p-2">
+                              <div className="text-[10px] text-slate-500">缩量比(vs峰)</div>
+                              <div className="text-sm font-bold text-cyan-300">
+                                {(ap.shrink_pct ?? 0).toFixed(1)}%
+                              </div>
+                            </div>
+                            <div className="rounded-lg bg-terminal-bg border border-terminal-border p-2">
+                              <div className="text-[10px] text-slate-500">爆量基准日</div>
+                              <div className="text-xs font-bold text-slate-200 mt-0.5">
+                                {(ap.peak_vol_date || '--').slice(5)}
+                              </div>
+                            </div>
+                            <div className="rounded-lg bg-terminal-bg border border-terminal-border p-2">
+                              <div className="text-[10px] text-slate-500">最后涨停日</div>
+                              <div className="text-xs font-bold text-red-300 mt-0.5">
+                                {(ap.last_zt_date || '--').slice(5)}
+                                {ap.zt_first_seal_hhmm ? ` ${ap.zt_first_seal_hhmm}` : ''}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-4 gap-2 text-[11px] font-mono">
+                            <div className="rounded-lg bg-terminal-bg border border-terminal-border p-2">
+                              <div className="text-[10px] text-slate-500">涨停最大封单</div>
+                              <div className="text-xs font-bold text-red-300 mt-0.5">
+                                {fmtSealWan(ap.zt_max_seal_amount)}
+                              </div>
+                            </div>
+                            <div className="rounded-lg bg-terminal-bg border border-terminal-border p-2">
+                              <div className="text-[10px] text-slate-500">收盘封单 / 留存</div>
+                              <div className="text-xs font-bold text-amber-300 mt-0.5">
+                                {fmtSealWan(ap.zt_seal_amount)}
+                                {ap.zt_seal_retain_pct != null && (
+                                  <span
+                                    className={`ml-1 text-[10px] ${
+                                      ap.zt_seal_retain_pct < 25 ? 'text-emerald-400' : 'text-slate-400'
+                                    }`}
+                                  >
+                                    {ap.zt_seal_retain_pct.toFixed(0)}%
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="rounded-lg bg-terminal-bg border border-terminal-border p-2">
+                              <div className="text-[10px] text-slate-500">涨停全天成交</div>
+                              <div className="text-xs font-bold text-slate-200 mt-0.5">
+                                {fmtSealWan(ap.zt_turnover_wan)}
+                              </div>
+                            </div>
+                            <div className="rounded-lg bg-terminal-bg border border-terminal-border p-2">
+                              <div className="text-[10px] text-slate-500">涨停板上成交</div>
+                              <div className="text-xs font-bold text-cyan-300 mt-0.5">
+                                {fmtSealWan(ap.zt_board_turnover_wan)}
+                                {ap.zt_board_turnover_pct != null && (
+                                  <span className="ml-1 text-[10px] text-slate-400">
+                                    {ap.zt_board_turnover_pct.toFixed(0)}%
+                                  </span>
+                                )}
+                              </div>
+                            </div>
                           </div>
                         </div>
-                        <div className="rounded-lg bg-terminal-bg border border-terminal-border p-2">
-                          <div className="text-[10px] text-slate-500">缩量比(vs峰)</div>
-                          <div className="text-sm font-bold text-cyan-300">
-                            {(activePreviewSpecial?.shrink_pct ?? activePreviewSsp?.shrink_pct ?? 0).toFixed(1)}%
-                          </div>
-                        </div>
-                        <div className="rounded-lg bg-terminal-bg border border-terminal-border p-2">
-                          <div className="text-[10px] text-slate-500">爆量基准日</div>
-                          <div className="text-xs font-bold text-slate-200 mt-0.5">
-                            {(activePreviewSpecial?.peak_vol_date || activePreviewSsp?.peak_vol_date || '--').slice(5)}
-                          </div>
-                        </div>
-                        <div className="rounded-lg bg-terminal-bg border border-terminal-border p-2">
-                          <div className="text-[10px] text-slate-500">最后涨停日</div>
-                          <div className="text-xs font-bold text-red-300 mt-0.5">
-                            {(activePreviewSpecial?.last_zt_date || activePreviewSsp?.last_zt_date || '--').slice(5)}
-                          </div>
-                        </div>
-                      </div>
-                    )}
+                      );
+                    })()}
 
                     {previewLoading && !previewBundle ? (
                       <div className="h-[460px] flex items-center justify-center text-xs text-slate-500">
@@ -1444,6 +1699,8 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
             </>
           ) : null}
         </div>
+      )}
+        </>
       )}
     </div>
   );

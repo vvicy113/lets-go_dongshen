@@ -224,6 +224,8 @@ def get_limit_up_ladder(
     order_map = {
         "first_seal_time": "r.lianban_days DESC, r.first_seal_time ASC, COALESCE(r.seal_amount, 0) DESC",
         "seal_amount": "r.lianban_days DESC, COALESCE(r.seal_amount, 0) DESC, r.first_seal_time ASC",
+        "max_seal_amount": "r.lianban_days DESC, COALESCE(r.lu_limit_order, r.seal_amount, 0) DESC, COALESCE(r.seal_amount, 0) DESC",
+        "board_turnover": "r.lianban_days DESC, COALESCE(r.board_turnover_amount, 0) DESC, COALESCE(r.turnover_amount, 0) DESC",
         "popularity_rank": "r.lianban_days DESC, COALESCE(r.popularity_rank, 99999) ASC",
         "turnover_amount": "r.lianban_days DESC, COALESCE(r.turnover_amount, 0) DESC",
         "auction_pct": "r.lianban_days DESC, COALESCE(r.auction_pct, -99) DESC",
@@ -239,7 +241,8 @@ def get_limit_up_ladder(
                r.circ_mv, r.auction_pct, r.auction_amount, r.activity_score,
                COALESCE(NULLIF(r.concepts, ''), sb.concepts, '') AS concepts,
                r.board_type, r.seal_style, r.is_st,
-               r.kpl_status, r.kpl_theme, r.is_natural_zt, r.lu_limit_order, r.free_float
+               r.kpl_status, r.kpl_theme, r.is_natural_zt, r.lu_limit_order, r.free_float,
+               r.board_turnover_amount, r.post_seal_turnover_amount, r.seal_retain_ratio
         FROM limit_up_records r
         LEFT JOIN stock_basic sb ON r.ts_code = sb.ts_code
         WHERE {' AND '.join(clauses)}
@@ -270,6 +273,8 @@ def get_limit_up_ladder(
     mb_tag_map = mb_summary["tag_map"]
     trend_leaders = mb_summary["trend_leaders"]
 
+    from backend.core.zt_metrics import compute_zt_derived_metrics
+
     tiers_map: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
     flat_items: List[Dict[str, Any]] = []
 
@@ -293,6 +298,19 @@ def get_limit_up_ladder(
         item["multi_board_tag"] = mb_tag_map.get(item["ts_code"], "") or (
             item["kpl_status"] if ("天" in (item.get("kpl_status") or "")) else ""
         )
+        # Attach derived max-seal / board-turnover / seal-ratio quality metrics
+        derived = compute_zt_derived_metrics(
+            seal_amount=item.get("seal_amount"),
+            max_seal_amount=item.get("lu_limit_order"),
+            turnover_amount=item.get("turnover_amount"),
+            board_turnover_amount=item.get("board_turnover_amount"),
+            post_seal_turnover_amount=item.get("post_seal_turnover_amount"),
+            circ_mv=item.get("circ_mv"),
+            free_float=item.get("free_float"),
+            open_times=int(item.get("open_times") or 0),
+            seal_style=str(item.get("seal_style") or ""),
+        )
+        item.update(derived)
         # Compute regulatory deviation countdown for all >=2 boards or multi-board trend leaders
         if lb_val >= 2 or item["multi_board_tag"]:
             item["regulatory"] = calc_regulatory_status(conn, item["ts_code"], trade_date, item.get("board_type"))
@@ -990,7 +1008,9 @@ def get_stock_chart_bundle(
         zt_rows = conn.execute(
             """
             SELECT trade_date, lianban_days, reason, first_seal_time, open_times,
-                   seal_amount, seal_style, turnover_rate, circ_mv, auction_pct,
+                   seal_amount, lu_limit_order, turnover_amount, board_turnover_amount,
+                   post_seal_turnover_amount, seal_retain_ratio, free_float,
+                   seal_style, turnover_rate, circ_mv, auction_pct,
                    popularity_rank, activity_score, industry, concepts
             FROM limit_up_records
             WHERE ts_code = ? AND trade_date <= ?
@@ -1002,7 +1022,9 @@ def get_stock_chart_bundle(
         zt_rows = conn.execute(
             """
             SELECT trade_date, lianban_days, reason, first_seal_time, open_times,
-                   seal_amount, seal_style, turnover_rate, circ_mv, auction_pct,
+                   seal_amount, lu_limit_order, turnover_amount, board_turnover_amount,
+                   post_seal_turnover_amount, seal_retain_ratio, free_float,
+                   seal_style, turnover_rate, circ_mv, auction_pct,
                    popularity_rank, activity_score, industry, concepts
             FROM limit_up_records
             WHERE ts_code = ?
@@ -1011,7 +1033,25 @@ def get_stock_chart_bundle(
             (ts_code,),
         ).fetchall()
 
-    zt_history = [dict(r) for r in zt_rows]
+    from backend.core.zt_metrics import compute_zt_derived_metrics
+
+    zt_history = []
+    for r in zt_rows:
+        rd = dict(r)
+        rd.update(
+            compute_zt_derived_metrics(
+                seal_amount=rd.get("seal_amount"),
+                max_seal_amount=rd.get("lu_limit_order"),
+                turnover_amount=rd.get("turnover_amount"),
+                board_turnover_amount=rd.get("board_turnover_amount"),
+                post_seal_turnover_amount=rd.get("post_seal_turnover_amount"),
+                circ_mv=rd.get("circ_mv"),
+                free_float=rd.get("free_float"),
+                open_times=int(rd.get("open_times") or 0),
+                seal_style=str(rd.get("seal_style") or ""),
+            )
+        )
+        zt_history.append(rd)
     visible_date_set = {b["trade_date"] for b in visible_bars}
     zt_markers = [
         {
@@ -1021,6 +1061,11 @@ def get_stock_chart_bundle(
             "reason": r["reason"],
             "seal_style": r["seal_style"],
             "seal_amount": r["seal_amount"],
+            "lu_limit_order": r.get("lu_limit_order"),
+            "turnover_amount": r.get("turnover_amount"),
+            "board_turnover_amount": r.get("board_turnover_amount"),
+            "seal_retain_ratio": r.get("seal_retain_ratio"),
+            "zt_quality_tag": r.get("zt_quality_tag"),
             "first_seal_hhmm": (r["first_seal_time"] or "").split(" ")[-1][:5],
             "open_times": r["open_times"],
         }
