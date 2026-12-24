@@ -565,6 +565,10 @@ export const api = {
   ) => sendJson<any>(`/api/journal/hypotheses/${hypId}`, 'PATCH', payload),
   getJournalSpecialAudit: (tradeDate: string) =>
     getJson<any>(`/api/journal/special-audit?trade_date=${encodeURIComponent(tradeDate)}`),
+  getDailyReplayOverview: (startDate = '2026-08-01', refresh = false) =>
+    getJson<any>(`/api/journal/daily-replay?start_date=${encodeURIComponent(startDate)}&refresh=${refresh ? 'true' : 'false'}`),
+  getDailyReplayDay: (tradeDate: string) =>
+    getJson<any>(`/api/journal/daily-replay/${encodeURIComponent(tradeDate)}`),
 
   // === System & Data Pipelines ===
   getCoverage: () => getJson<DataCoverage>('/api/system/coverage'),

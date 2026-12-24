@@ -21,11 +21,20 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import type { QueueItem } from '../types/market';
+import { DailyReplayPanel } from './DailyReplayPanel';
 
 interface DecisionJournalPageProps {
   onOpenDrawer: (tsCode: string, queue: QueueItem[], title: string) => void;
+  onOpenDrawerAtDate: (
+    tsCode: string,
+    queue: QueueItem[],
+    title: string,
+    targetDate: string,
+    forceSpoilerFree?: boolean,
+  ) => void;
   onOpenWorkbench: (tsCode: string, queue: QueueItem[], title: string) => void;
   onCompareCodes: (title: string, codes: string[], names?: Record<string, string>) => void;
+  onJumpDateTab: (targetDate: string, tab: 'overview' | 'special') => void;
 }
 
 interface ItemPerf {
@@ -168,9 +177,12 @@ function statusChip(st: string) {
 
 export const DecisionJournalPage: React.FC<DecisionJournalPageProps> = ({
   onOpenDrawer,
+  onOpenDrawerAtDate,
   onOpenWorkbench,
   onCompareCodes,
+  onJumpDateTab,
 }) => {
+  const [subView, setSubView] = useState<'journal' | 'replay'>('journal');
   const [overview, setOverview] = useState<any>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [detail, setDetail] = useState<any>(null);
@@ -279,6 +291,44 @@ export const DecisionJournalPage: React.FC<DecisionJournalPageProps> = ({
 
   return (
     <div className="max-w-[2460px] mx-auto space-y-3">
+      {/* Mode Switcher: Live Decision Archives vs Zero-Look-Ahead Aug+ Daily Replay */}
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-terminal-surface border border-terminal-border rounded-xl px-3 py-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            onClick={() => setSubView('journal')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition ${
+              subView === 'journal'
+                ? 'bg-red-500/20 text-red-200 border-red-500/45'
+                : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-slate-200'
+            }`}
+          >
+            实战档案 &amp; 人机验证
+          </button>
+          <button
+            onClick={() => setSubView('replay')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition flex items-center gap-1.5 ${
+              subView === 'replay'
+                ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/45'
+                : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-slate-200'
+            }`}
+          >
+            <span>8月至今逐日回测（无未来函数）</span>
+            <span className="text-[9px] px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-mono">
+              97日
+            </span>
+          </button>
+        </div>
+        <span className="text-[11px] text-slate-400">
+          {subView === 'replay'
+            ? '严格按 T 日收盘扫描 Special / Normal，支持防剧透盲测与一键查看 T+1 次日分时/K线'
+            : '会话推演主控 · 系统图感验真'}
+        </span>
+      </div>
+
+      {subView === 'replay' ? (
+        <DailyReplayPanel onOpenDrawerAtDate={onOpenDrawerAtDate} onJumpDateTab={onJumpDateTab} />
+      ) : (
+        <>
       {/* Top Bar: Hybrid Title + User-vs-AI Scorecard */}
       <div className="bg-terminal-surface border border-terminal-border rounded-xl p-3">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -991,6 +1041,8 @@ export const DecisionJournalPage: React.FC<DecisionJournalPageProps> = ({
           )}
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 };

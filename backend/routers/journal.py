@@ -4,6 +4,10 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
+from backend.core.daily_replay import (
+    get_daily_replay_day,
+    get_daily_replay_overview,
+)
 from backend.core.decision_journal import (
     audit_special_batch,
     fetch_relevant_lhb,
@@ -98,3 +102,22 @@ def api_lhb_relevant(trade_date: str = Query(...), codes: str = Query("")):
     code_list = [c.strip() for c in codes.split(",") if c.strip()]
     with db_session() as conn:
         return fetch_relevant_lhb(conn, trade_date, focus_codes=code_list)
+
+
+@router.get("/daily-replay")
+def api_daily_replay_overview(
+    start_date: str = Query("2026-08-01"),
+    end_date: Optional[str] = Query(None),
+    refresh: bool = Query(False),
+):
+    with db_session() as conn:
+        return get_daily_replay_overview(conn, start_date=start_date, end_date=end_date, force_refresh=refresh)
+
+
+@router.get("/daily-replay/{trade_date}")
+def api_daily_replay_day(trade_date: str):
+    with db_session() as conn:
+        try:
+            return get_daily_replay_day(conn, trade_date)
+        except KeyError as e:
+            raise HTTPException(status_code=404, detail=str(e))

@@ -72,6 +72,8 @@ export default function App() {
 
   // Active stock & keyboard walk queue
   const [drawerStock, setDrawerStock] = useState<string | null>(null);
+  const [drawerDateOverride, setDrawerDateOverride] = useState<string | null>(null);
+  const [drawerSpoilerOverride, setDrawerSpoilerOverride] = useState<boolean | null>(null);
   const [workbenchStock, setWorkbenchStock] = useState<string>('');
   const [stockQueue, setStockQueue] = useState<QueueItem[]>([]);
   const [queueTitle, setQueueTitle] = useState<string>('当日涨停梯队');
@@ -338,8 +340,44 @@ export default function App() {
     setStockQueue(queue);
     setQueueTitle(title);
     setWorkbenchStock(tsCode);
+    setDrawerDateOverride(null);
+    setDrawerSpoilerOverride(null);
     setDrawerStock(tsCode);
     recordJump(`抽屉 · ${nm}`, 'drawer', { workbenchStock: tsCode, drawerStock: tsCode, activeConcept: null });
+  };
+
+  const handleOpenDrawerAtDate = (
+    tsCode: string,
+    queue: QueueItem[],
+    title: string,
+    targetDate: string,
+    forceSpoilerFree?: boolean,
+  ) => {
+    const nm = queue.find((x) => x.ts_code === tsCode)?.name || tsCode;
+    setStockQueue(queue);
+    setQueueTitle(title);
+    setWorkbenchStock(tsCode);
+    setDrawerDateOverride(targetDate);
+    setDrawerSpoilerOverride(forceSpoilerFree !== undefined ? forceSpoilerFree : null);
+    setDrawerStock(tsCode);
+    recordJump(`回测抽屉 · ${nm} (${targetDate.slice(5)})`, 'drawer', {
+      workbenchStock: tsCode,
+      drawerStock: tsCode,
+      activeConcept: null,
+    });
+  };
+
+  const handleJumpDateTab = (targetDate: string, tab: 'overview' | 'special') => {
+    setTradeDate(targetDate);
+    setDrawerStock(null);
+    setDrawerDateOverride(null);
+    setDrawerSpoilerOverride(null);
+    setActiveTab(tab);
+    recordJump(`${TAB_LABELS[tab]} · ${targetDate}`, 'date', {
+      activeTab: tab,
+      tradeDate: targetDate,
+      drawerStock: null,
+    });
   };
 
   const handleOpenInWorkbench = (tsCode: string, queue: QueueItem[], title: string) => {
@@ -645,8 +683,10 @@ export default function App() {
           {activeTab === 'journal' && (
             <DecisionJournalPage
               onOpenDrawer={handlePickFromOverview}
+              onOpenDrawerAtDate={handleOpenDrawerAtDate}
               onOpenWorkbench={handleOpenInWorkbench}
               onCompareCodes={handleCompareCodes}
+              onJumpDateTab={handleJumpDateTab}
             />
           )}
 
@@ -677,10 +717,10 @@ export default function App() {
         tsCode={activeTab === 'overview' || activeTab === 'journal' ? drawerStock : null}
         queue={stockQueue}
         queueTitle={queueTitle}
-        tradeDate={tradeDate}
-        nextDate={overview?.next_trade_date ?? null}
-        spoilerFree={spoilerFree}
-        isTodayLive={isViewingToday}
+        tradeDate={drawerDateOverride || tradeDate}
+        nextDate={drawerDateOverride ? null : (overview?.next_trade_date ?? null)}
+        spoilerFree={drawerSpoilerOverride !== null ? drawerSpoilerOverride : spoilerFree}
+        isTodayLive={drawerDateOverride ? Boolean(session?.today_active && drawerDateOverride === session.today) : isViewingToday}
         onSelectStock={(code) => {
           const nm = stockQueue.find((x) => x.ts_code === code)?.name || code;
           setDrawerStock(code);
@@ -689,12 +729,17 @@ export default function App() {
         }}
         onClose={() => {
           setDrawerStock(null);
+          setDrawerDateOverride(null);
+          setDrawerSpoilerOverride(null);
           recordJump(`${TAB_LABELS[activeTab]} · ${tradeDate.slice(5)}`, 'tab', { drawerStock: null });
         }}
         onOpenFullWorkbench={(code) => {
           const nm = stockQueue.find((x) => x.ts_code === code)?.name || code;
+          if (drawerDateOverride) setTradeDate(drawerDateOverride);
           setWorkbenchStock(code);
           setDrawerStock(null);
+          setDrawerDateOverride(null);
+          setDrawerSpoilerOverride(null);
           setActiveTab('chart');
           recordJump(`看图 · ${nm}`, 'stock', { activeTab: 'chart', workbenchStock: code, drawerStock: null });
         }}

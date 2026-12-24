@@ -748,6 +748,16 @@ CREATE TABLE IF NOT EXISTS decision_hypotheses (
     FOREIGN KEY(session_id) REFERENCES decision_sessions(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_dec_hyp_session ON decision_hypotheses(session_id, id);
+
+CREATE TABLE IF NOT EXISTS daily_pattern_replay_cache (
+    trade_date TEXT PRIMARY KEY,
+    next_date TEXT NOT NULL DEFAULT '',
+    cache_version INTEGER NOT NULL DEFAULT 1,
+    summary_json TEXT NOT NULL DEFAULT '{}',
+    special_json TEXT NOT NULL DEFAULT '[]',
+    normal_json TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 DEFAULT_WATCHLIST_GROUPS = [
