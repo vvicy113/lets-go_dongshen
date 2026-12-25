@@ -97,6 +97,7 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
   // Filters (default: S+A精选 per user confirmation!)
   const [gradeFilter, setGradeFilter] = useState<'SA' | 'S' | 'ALL'>('SA');
   const [subtypeFilter, setSubtypeFilter] = useState<'all' | 'N1' | 'N2' | 'N3' | 'N4' | 'strong_seal'>('all');
+  const [hideHighWave, setHideHighWave] = useState(false);
   const [ssnFilter, setSsnFilter] = useState<'all' | 'surge' | 'breakout' | 'expiring'>('all');
   const [searchKw, setSearchKw] = useState('');
   const [showDetached, setShowDetached] = useState(true);
@@ -224,6 +225,8 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
       list = list.filter((x) => x.subtype_code === subtypeFilter || (x.matched_subtypes || []).includes(subtypeFilter));
     }
 
+    if (hideHighWave) list = list.filter((x) => !x.high_risk_pos && (x.wave_num ?? 1) < 3 && (x.runup_60d ?? 0) < 100);
+
     const kw = searchKw.trim().toLowerCase();
     if (kw) {
       list = list.filter(
@@ -235,7 +238,7 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
       );
     }
     return list;
-  }, [state?.normal_items, gradeFilter, subtypeFilter, searchKw]);
+  }, [state?.normal_items, gradeFilter, subtypeFilter, hideHighWave, searchKw]);
 
   const filteredSsn = useMemo(() => {
     let list = [...(state?.ssn_items || [])];
@@ -361,7 +364,7 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
           <div className="flex items-center gap-2.5 flex-wrap">
             <h2 className="text-base font-bold text-slate-100 flex items-center gap-2">
               <Leaf className="w-5 h-5 text-emerald-400" />
-              Normal 普通缩量回调 &amp; SSN 追踪池 · V3.1
+              Normal 普通缩量回调 &amp; SSN 追踪池 · V3.2
             </h2>
             {state?.market_regime && state.market_regime.light !== 'neutral' && (
               <span
@@ -793,6 +796,17 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                         {lbl}
                       </button>
                     ))}
+                    <button
+                      onClick={() => setHideHighWave((v) => !v)}
+                      title="一键隐藏3波+高位与60日翻倍出货区标的"
+                      className={`px-2 py-0.5 rounded border transition ${
+                        hideHighWave
+                          ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/45 font-semibold'
+                          : 'bg-terminal-bg/60 text-slate-400 border-terminal-border hover:text-slate-200'
+                      }`}
+                    >
+                      🛡️ 屏蔽三波+/翻倍
+                    </button>
                   </div>
                 </div>
 
@@ -846,6 +860,43 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                               {item.theme_resonance && (
                                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-500/18 text-red-200 border border-red-500/40 inline-flex items-center gap-0.5">
                                   <Flame className="w-2.5 h-2.5" /> 主线共振
+                                </span>
+                              )}
+                              {item.wave_tag && (
+                                <span
+                                  title={`近75日摆动波段：${item.wave_num ?? 1}波 · 近60日低点累计涨幅：${item.runup_60d ?? 0}%`}
+                                  className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${
+                                    item.wave_level === 'good'
+                                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                      : item.wave_level === 'danger'
+                                      ? 'bg-red-500/20 text-red-200 border-red-500/50 font-semibold'
+                                      : item.wave_level === 'warn'
+                                      ? 'bg-amber-500/15 text-amber-200 border-amber-500/40'
+                                      : 'bg-slate-800/80 text-slate-300 border-slate-600/70'
+                                  }`}
+                                >
+                                  {item.wave_level === 'danger' ? '⚠️' : item.wave_level === 'good' ? '🟢' : ''}
+                                  {item.wave_tag}
+                                  {item.runup_60d != null ? ` +${Math.round(item.runup_60d)}%` : ''}
+                                </span>
+                              )}
+                              {item.micro_tag && item.micro_tag !== '均衡换手' && (
+                                <span
+                                  title={`分时1min微结构 · Top10大单偏度=${item.top10_vol_bias ?? '--'} · 最大3分钟量 ${item.peak_3m_time || '--'} (${item.peak_3m_ret ?? '--'}%)`}
+                                  className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${
+                                    item.micro_level === 'good'
+                                      ? 'bg-teal-500/18 text-teal-200 border-teal-500/45'
+                                      : item.micro_level === 'danger'
+                                      ? 'bg-rose-500/22 text-rose-200 border-rose-500/50 font-semibold'
+                                      : 'bg-orange-500/15 text-orange-200 border-orange-500/40'
+                                  }`}
+                                >
+                                  {item.micro_tag === '早盘洗筹'
+                                    ? '🧼'
+                                    : item.micro_tag === '钓鱼线警报'
+                                    ? '🎣'
+                                    : '🟠'}
+                                  {item.micro_tag}
                                 </span>
                               )}
                             </div>
@@ -1039,6 +1090,17 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                         {lbl}
                       </button>
                     ))}
+                    <button
+                      onClick={() => setHideHighWave((v) => !v)}
+                      title="一键隐藏3波+高位与60日翻倍出货区标的"
+                      className={`px-2 py-0.5 rounded border transition ${
+                        hideHighWave
+                          ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/45 font-semibold'
+                          : 'bg-terminal-bg/60 text-slate-400 border-terminal-border hover:text-slate-200'
+                      }`}
+                    >
+                      🛡️ 屏蔽三波+/翻倍
+                    </button>
                   </div>
                   <span className="text-[11px] font-mono text-slate-400">
                     跟踪超 {state?.config.ssn_expire_track_days ?? 5} 交易日未爆发自动淘汰

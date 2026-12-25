@@ -1031,6 +1031,62 @@ export interface SpecialPatternItem {
   zt_first_seal_hhmm?: string;
   zt_seal_style?: string;
   zt_quality_tag?: string;
+  wave_num?: number;
+  runup_60d?: number;
+  wave_tag?: string;
+  wave_level?: 'good' | 'neutral' | 'warn' | 'danger' | string;
+  high_risk_pos?: boolean;
+  is_dragon_pullback?: boolean;
+  micro_tag?: string;
+  micro_level?: 'good' | 'neutral' | 'warn' | 'danger' | string;
+  top10_vol_bias?: number | null;
+  peak_3m_ret?: number | null;
+  peak_3m_time?: string;
+  fishing_line?: boolean;
+}
+
+export interface DragonWatchItem {
+  ts_code: string;
+  name: string;
+  industry: string;
+  circ_mv?: number | null;
+  peak_lb: number;
+  peak_date: string;
+  days_since_peak: number;
+  reason?: string;
+  concepts?: string[];
+  multi_concept_cnt: number;
+  sector_life_5d: number;
+  sector_life_tag: string;
+  sector_life_level: 'good' | 'warn' | 'danger' | string;
+  pre_runup_60d: number;
+  close: number;
+  pct_chg: number;
+  amount_yi: number;
+  shrink_pct: number;
+  first_open: number;
+  peak_close: number;
+  dist_first_open_pct?: number | null;
+  drawdown_from_peak_pct?: number | null;
+  hold_first_open: boolean;
+  stage_tag: string;
+  stage_level: 'good' | 'warn' | 'danger' | 'purple' | 'neutral' | string;
+  is_live?: boolean;
+}
+
+export interface DragonWatchResponse {
+  trade_date: string;
+  lookback_days: number;
+  disclaimer: string;
+  summary: {
+    total: number;
+    deep_shrink_cnt?: number;
+    hot_sector_cnt?: number;
+    dead_sector_cnt?: number;
+    rezt_cnt?: number;
+  };
+  items: DragonWatchItem[];
+  elapsed_ms: number;
 }
 
 export interface SspTrackItem {
@@ -1260,6 +1316,17 @@ export interface NormalPatternItem {
   zt_first_seal_hhmm?: string;
   zt_seal_style?: string;
   zt_quality_tag?: string;
+  wave_num?: number;
+  runup_60d?: number;
+  wave_tag?: string;
+  wave_level?: 'good' | 'neutral' | 'warn' | 'danger' | string;
+  high_risk_pos?: boolean;
+  micro_tag?: string;
+  micro_level?: 'good' | 'neutral' | 'warn' | 'danger' | string;
+  top10_vol_bias?: number | null;
+  peak_3m_ret?: number | null;
+  peak_3m_time?: string;
+  fishing_line?: boolean;
 }
 
 export interface SsnTrackItem {

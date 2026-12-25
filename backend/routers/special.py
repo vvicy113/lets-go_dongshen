@@ -16,6 +16,7 @@ from backend.core.pattern_special import (
     save_special_config,
     sync_special_watchlist_groups,
 )
+from backend.core.pattern_v32 import scan_dragon_pullback_watchlist
 from backend.db.sqlite import db_session
 
 router = APIRouter(prefix="/api/special", tags=["special"])
@@ -202,3 +203,18 @@ def api_backtest_special(
 ):
     with db_session() as conn:
         return backtest_special_pattern(conn, end_date=end_date, days=days)
+
+
+@router.get("/dragon-watch")
+def api_dragon_pullback_watch(
+    trade_date: Optional[str] = Query(None, description="Optional YYYY-MM-DD"),
+    live: bool = Query(True, description="Overlay live quotes during trading day"),
+    lookback_days: int = Query(15, ge=5, le=30),
+):
+    with db_session() as conn:
+        return scan_dragon_pullback_watchlist(
+            conn,
+            target_date=trade_date,
+            use_live_quotes=live,
+            lookback_days=lookback_days,
+        )

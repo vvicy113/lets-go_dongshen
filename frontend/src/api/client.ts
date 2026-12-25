@@ -10,6 +10,7 @@ import type {
   DataCoverage,
   DataHealthMatrixResponse,
   DatesResponse,
+  DragonWatchResponse,
   ExtractedStock,
   IntradayResponse,
   KplAuctionResponse,
@@ -484,6 +485,11 @@ export const api = {
     const params = new URLSearchParams({ days: String(days) });
     if (endDate) params.set('end_date', endDate);
     return getJson<NormalBacktestResponse>(`/api/normal/backtest?${params.toString()}`);
+  },
+  getDragonWatch: (tradeDate?: string, live = true, lookbackDays = 15) => {
+    const params = new URLSearchParams({ live: String(live), lookback_days: String(lookbackDays) });
+    if (tradeDate) params.set('trade_date', tradeDate);
+    return getJson<DragonWatchResponse>(`/api/special/dragon-watch?${params.toString()}`);
   },
   getPaperSummary: (currentDate = '') =>
     getJson<any>(`/api/execution/paper/summary?current_date=${encodeURIComponent(currentDate)}`),

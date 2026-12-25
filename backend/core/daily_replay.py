@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from backend.core.pattern_normal import get_normal_config, scan_normal_candidates
 from backend.core.pattern_special import get_special_config, scan_special_candidates
 
-REPLAY_CACHE_VERSION = 2
+REPLAY_CACHE_VERSION = 3
 
 
 def _avg(vals: List[Optional[float]]) -> Optional[float]:
@@ -126,6 +126,14 @@ def _compact_item(
         "reason": m.get("reason") or "",
         "in_top3_ind": bool(ind and ind in top3_inds),
         "hold_zt_open": bool(m.get("hold_zt_open")),
+        "board_type": m.get("board_type") or "main",
+        "wave_num": m.get("wave_num"),
+        "runup_60d": m.get("runup_60d"),
+        "wave_tag": m.get("wave_tag") or "",
+        "high_risk_pos": bool(m.get("high_risk_pos")),
+        "is_dragon_pullback": bool(m.get("is_dragon_pullback")),
+        "micro_tag": m.get("micro_tag") or "",
+        "top10_vol_bias": m.get("top10_vol_bias"),
         "t1_open": t1_open,
         "t1_high": t1_high,
         "t1_low": t1_low,
@@ -421,6 +429,11 @@ def get_daily_replay_overview(
         "special": {q: _bucket_stats([x for x in spec_q if x["zt_quality_tag"] == q]) for q in qtags},
         "normal": {q: _bucket_stats([x for x in norm_q if x["zt_quality_tag"] == q]) for q in qtags},
     }
+    wave_tags = ["首波低位", "二波中位", "中高位", "三波震荡", "三波高位", "翻倍高位"]
+    by_wave = {
+        "special": {wt: _bucket_stats([x for x in all_spec if x.get("wave_tag") == wt]) for wt in wave_tags},
+        "normal": {wt: _bucket_stats([x for x in all_norm if x.get("wave_tag") == wt]) for wt in wave_tags},
+    }
 
     evaluated_days = sum(1 for d in days if d.get("next_date"))
     return {
@@ -440,6 +453,7 @@ def get_daily_replay_overview(
         "by_shrink": by_shrink,
         "by_mainstream": by_mainstream,
         "by_quality": by_quality,
+        "by_wave": by_wave,
         "days": days,
     }
 

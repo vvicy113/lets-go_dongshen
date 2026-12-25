@@ -35,6 +35,7 @@ import type {
 import { boardBadgeMeta, fmtPct, fmtSealWan, pctColorClass } from '../utils/format';
 import { KlineChartCanvas } from './KlineChartCanvas';
 import { NormalPatternPanel } from './NormalPatternPanel';
+import { DragonWatchPanel } from './DragonWatchPanel';
 
 interface SpecialPatternPageProps {
   tradeDate: string;
@@ -94,7 +95,8 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
   onSendToRadar,
   onGroupsChanged,
 }) => {
-  const [suite, setSuite] = useState<'special' | 'normal'>('special');
+  const [suite, setSuite] = useState<'special' | 'normal' | 'dragon'>('special');
+  const [dragonCounts, setDragonCounts] = useState<{ total: number; deep: number }>({ total: 0, deep: 0 });
   const [normalCounts, setNormalCounts] = useState<{
     normalSa: number;
     normalAll: number;
@@ -109,6 +111,7 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
 
   // Filters
   const [specialFilter, setSpecialFilter] = useState<'all' | 'S' | 'strong_seal' | 'hold' | 'lower' | 'strict'>('all');
+  const [hideHighWave, setHideHighWave] = useState(false);
   const [sspFilter, setSspFilter] = useState<'all' | 'surge' | 'breakout' | 'expiring'>('all');
   const [searchKw, setSearchKw] = useState('');
   const [showDetached, setShowDetached] = useState(true);
@@ -281,6 +284,7 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
     else if (specialFilter === 'hold') list = list.filter((x) => x.hold_zt_open);
     else if (specialFilter === 'lower') list = list.filter((x) => x.doji_shape === '长下影探底星');
     else if (specialFilter === 'strict') list = list.filter((x) => (x.bounce_days ?? 0) === 0);
+    if (hideHighWave) list = list.filter((x) => !x.high_risk_pos && (x.wave_num ?? 1) < 3 && (x.runup_60d ?? 0) < 100);
 
     const kw = searchKw.trim().toLowerCase();
     if (kw) {
@@ -293,7 +297,7 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
       );
     }
     return list;
-  }, [state?.special_items, specialFilter, searchKw]);
+  }, [state?.special_items, specialFilter, hideHighWave, searchKw]);
 
   const filteredSsp = useMemo(() => {
     let list = [...(state?.ssp_items || [])];
@@ -466,6 +470,26 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
               )}
             </span>
           </button>
+
+          <button
+            onClick={() => setSuite('dragon')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition border ${
+              suite === 'dragon'
+                ? 'bg-fuchsia-500/20 text-fuchsia-100 border-fuchsia-500/55 shadow-sm shadow-fuchsia-500/10'
+                : 'bg-terminal-bg/80 text-slate-400 border-terminal-border hover:text-slate-200 hover:border-slate-600'
+            }`}
+          >
+            <Flame className={`w-4 h-4 ${suite === 'dragon' ? 'text-fuchsia-400' : 'text-slate-500'}`} />
+            <span>🐉 高标观察</span>
+            <span className="text-[10px] font-normal text-slate-400 hidden sm:inline">
+              近15日3-5板 · 仅雷达
+            </span>
+            {dragonCounts.total > 0 && (
+              <span className="inline-flex items-center gap-1 font-mono text-[10px] px-1.5 py-0.5 rounded bg-terminal-bg/90 border border-terminal-border/80">
+                <span className="text-fuchsia-300">{dragonCounts.total}</span>
+              </span>
+            )}
+          </button>
         </div>
 
         <div className="hidden lg:flex items-center gap-2 text-[11px] text-slate-500">
@@ -485,6 +509,14 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
           onGroupsChanged={onGroupsChanged}
           onCountsUpdate={handleNormalCountsUpdate}
         />
+      ) : suite === 'dragon' ? (
+        <DragonWatchPanel
+          tradeDate={tradeDate}
+          onOpenStock={onOpenStock}
+          onOpenConcept={onOpenConcept}
+          onSendToRadar={onSendToRadar}
+          onCountUpdate={(total, deep) => setDragonCounts({ total, deep })}
+        />
       ) : (
         <>
       {/* Top Status & Discipline Banner */}
@@ -493,7 +525,7 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
           <div className="flex items-center gap-2.5 flex-wrap">
             <h1 className="text-base font-bold text-slate-100 flex items-center gap-2">
               <Sparkles className="w-5 h-5 text-amber-400" />
-              形态猎手 · Special &amp; SSP · V3.1
+              形态猎手 · Special &amp; SSP · V3.2
             </h1>
             {state?.market_regime && state.market_regime.light !== 'neutral' && (
               <span
@@ -934,6 +966,17 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
                             {lbl}
                           </button>
                         ))}
+                        <button
+                          onClick={() => setHideHighWave((v) => !v)}
+                          title="一键隐藏3波+高位与60日翻倍出货区标的（296日回测大面率直降30%）"
+                          className={`px-2 py-0.5 rounded-md border transition ${
+                            hideHighWave
+                              ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/45 font-semibold'
+                              : 'bg-terminal-bg/60 text-slate-400 border-terminal-border hover:text-slate-200'
+                          }`}
+                        >
+                          🛡️ 屏蔽三波+/翻倍
+                        </button>
                       </div>
                       <span className="text-[11px] font-mono text-slate-400">
                         键盘 ↑/↓ 快速切图 · 命中 {filteredSpecial.length} 只
@@ -994,6 +1037,48 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
                                   >
                                     {item.pos_tag || '待确认'}
                                   </span>
+                                  {item.wave_tag && (
+                                    <span
+                                      title={`近75日摆动波段：${item.wave_num ?? 1}波 · 近60日低点累计涨幅：${item.runup_60d ?? 0}%`}
+                                      className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${
+                                        item.wave_level === 'good'
+                                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                          : item.wave_level === 'danger'
+                                          ? 'bg-red-500/20 text-red-200 border-red-500/50 font-semibold'
+                                          : item.wave_level === 'warn'
+                                          ? 'bg-amber-500/15 text-amber-200 border-amber-500/40'
+                                          : 'bg-slate-800/80 text-slate-300 border-slate-600/70'
+                                      }`}
+                                    >
+                                      {item.wave_level === 'danger' ? '⚠️' : item.wave_level === 'good' ? '🟢' : ''}
+                                      {item.wave_tag}
+                                      {item.runup_60d != null ? ` +${Math.round(item.runup_60d)}%` : ''}
+                                    </span>
+                                  )}
+                                  {item.is_dragon_pullback && (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded border bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-500/45 font-semibold">
+                                      🐉龙回头
+                                    </span>
+                                  )}
+                                  {item.micro_tag && item.micro_tag !== '均衡换手' && (
+                                    <span
+                                      title={`分时1min微结构 · Top10大单偏度=${item.top10_vol_bias ?? '--'} (负=早盘洗筹/正=偏拉) · 最大3分钟量 ${item.peak_3m_time || '--'} (${item.peak_3m_ret ?? '--'}%)`}
+                                      className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${
+                                        item.micro_level === 'good'
+                                          ? 'bg-teal-500/18 text-teal-200 border-teal-500/45'
+                                          : item.micro_level === 'danger'
+                                          ? 'bg-rose-500/22 text-rose-200 border-rose-500/50 font-semibold'
+                                          : 'bg-orange-500/15 text-orange-200 border-orange-500/40'
+                                      }`}
+                                    >
+                                      {item.micro_tag === '早盘洗筹'
+                                        ? '🧼'
+                                        : item.micro_tag === '钓鱼线警报'
+                                        ? '🎣'
+                                        : '🟠'}
+                                      {item.micro_tag}
+                                    </span>
+                                  )}
                                 </div>
 
                                 <div className="flex items-center gap-2 text-[11px] text-slate-400 flex-wrap">
@@ -1201,6 +1286,17 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
                             {lbl}
                           </button>
                         ))}
+                        <button
+                          onClick={() => setHideHighWave((v) => !v)}
+                          title="一键隐藏3波+高位与60日翻倍出货区标的（296日回测大面率直降30%）"
+                          className={`px-2 py-0.5 rounded-md border transition ${
+                            hideHighWave
+                              ? 'bg-emerald-500/20 text-emerald-200 border-emerald-500/45 font-semibold'
+                              : 'bg-terminal-bg/60 text-slate-400 border-terminal-border hover:text-slate-200'
+                          }`}
+                        >
+                          🛡️ 屏蔽三波+/翻倍
+                        </button>
                       </div>
                       <span className="text-[11px] font-mono text-slate-400">
                         超 {state?.config.ssp_expire_zt_days ?? 10} 交易日无新涨停自动淘汰

@@ -69,6 +69,11 @@ interface ReplayItem {
   reason: string;
   in_top3_ind: boolean;
   hold_zt_open: boolean;
+  wave_num?: number;
+  runup_60d?: number;
+  wave_tag?: string;
+  high_risk_pos?: boolean;
+  micro_tag?: string;
   t1_open: number | null;
   t1_high: number | null;
   t1_low: number | null;
@@ -138,7 +143,7 @@ export const DailyReplayPanel: React.FC<DailyReplayPanelProps> = ({ onOpenDrawer
 
   // Controls
   const [startDate, setStartDate] = useState<'2025-10-01' | '2026-01-01' | '2026-08-01'>('2025-10-01');
-  const [statTab, setStatTab] = useState<'grade' | 'regime' | 'month' | 'pattern' | 'mainstream'>('grade');
+  const [statTab, setStatTab] = useState<'grade' | 'wave' | 'regime' | 'month' | 'pattern' | 'mainstream'>('grade');
   const [monthFilter, setMonthFilter] = useState<string>('all');
   const [regimeFilter, setRegimeFilter] = useState<string>('all');
   const [poolTab, setPoolTab] = useState<'special' | 'normal'>('special');
@@ -262,7 +267,7 @@ export const DailyReplayPanel: React.FC<DailyReplayPanelProps> = ({ onOpenDrawer
                   {startDate.slice(0, 7)} 起逐日无未来函数回测（{data?.evaluated_days ?? '—'} 个完整 T+1 交易日）
                 </h2>
                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 font-mono">
-                  V3.1 实证评分 · ZERO LOOK-AHEAD
+                  V3.2 实证评分 · ZERO LOOK-AHEAD
                 </span>
               </div>
               <p className="text-[11px] text-slate-400">
@@ -348,7 +353,8 @@ export const DailyReplayPanel: React.FC<DailyReplayPanelProps> = ({ onOpenDrawer
               <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {[
-                    { id: 'grade', label: '按 V3.1 分级 (S/A/B)' },
+                    { id: 'grade', label: '按 V3.2 分级 (S/A/B)' },
+                    { id: 'wave', label: '按波段位置 (1/2/3波)' },
                     { id: 'regime', label: '按市场水位（核心）' },
                     { id: 'month', label: '按月份明细' },
                     { id: 'pattern', label: '按形态 / 缩量' },
@@ -394,7 +400,7 @@ export const DailyReplayPanel: React.FC<DailyReplayPanelProps> = ({ onOpenDrawer
                           <MiniStatsRow
                             key={`sp-g-${g}`}
                             label={`Special · ${g} 级`}
-                            tag={g === 'S' ? 'V3.1 精选' : ''}
+                            tag={g === 'S' ? 'V3.2 精选' : ''}
                             s={data.by_grade.special[g]}
                           />
                         ))}
@@ -402,8 +408,28 @@ export const DailyReplayPanel: React.FC<DailyReplayPanelProps> = ({ onOpenDrawer
                           <MiniStatsRow
                             key={`nm-g-${g}`}
                             label={`Normal  · ${g} 级`}
-                            tag={g === 'S' ? 'V3.1 精选' : ''}
+                            tag={g === 'S' ? 'V3.2 精选' : ''}
                             s={data.by_grade.normal[g]}
+                          />
+                        ))}
+                      </>
+                    )}
+                    {statTab === 'wave' && data.by_wave && (
+                      <>
+                        {(['首波低位', '二波中位', '中高位', '三波震荡', '三波高位', '翻倍高位'] as const).map((wt) => (
+                          <MiniStatsRow
+                            key={`sp-w-${wt}`}
+                            label={`Special · ${wt}`}
+                            tag={wt === '首波低位' ? '加分' : wt === '翻倍高位' || wt === '三波高位' ? '重罚' : ''}
+                            s={data.by_wave.special[wt]}
+                          />
+                        ))}
+                        {(['首波低位', '二波中位', '中高位', '三波震荡', '三波高位', '翻倍高位'] as const).map((wt) => (
+                          <MiniStatsRow
+                            key={`nm-w-${wt}`}
+                            label={`Normal  · ${wt}`}
+                            tag={wt === '首波低位' ? '加分' : wt === '翻倍高位' || wt === '三波高位' ? '重罚' : ''}
+                            s={data.by_wave.normal[wt]}
                           />
                         ))}
                       </>
@@ -795,6 +821,32 @@ export const DailyReplayPanel: React.FC<DailyReplayPanelProps> = ({ onOpenDrawer
                               {it.in_top3_ind && (
                                 <span className="text-[9px] px-1 rounded bg-orange-500/20 text-orange-300 border border-orange-500/40">
                                   主线
+                                </span>
+                              )}
+                              {it.wave_tag && (
+                                <span
+                                  className={`text-[9px] px-1 rounded border ${
+                                    it.high_risk_pos
+                                      ? 'bg-red-500/20 text-red-200 border-red-500/45'
+                                      : it.wave_tag === '首波低位'
+                                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
+                                      : 'bg-slate-800 text-slate-300 border-slate-600'
+                                  }`}
+                                >
+                                  {it.wave_tag}
+                                </span>
+                              )}
+                              {it.micro_tag && it.micro_tag !== '均衡换手' && (
+                                <span
+                                  className={`text-[9px] px-1 rounded border ${
+                                    it.micro_tag === '早盘洗筹'
+                                      ? 'bg-teal-500/18 text-teal-200 border-teal-500/40'
+                                      : it.micro_tag === '钓鱼线警报'
+                                      ? 'bg-rose-500/20 text-rose-200 border-rose-500/45'
+                                      : 'bg-orange-500/15 text-orange-200 border-orange-500/40'
+                                  }`}
+                                >
+                                  {it.micro_tag}
                                 </span>
                               )}
                             </div>

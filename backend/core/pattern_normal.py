@@ -28,6 +28,7 @@ from backend.core.pattern_special import (
     get_point_in_time_market_regime,
     get_top3_hot_industries_3d,
 )
+from backend.core.pattern_v32 import compute_intraday_micro_batch, compute_wave_position_batch
 from backend.core.stock_utils import extract_reason_themes
 from backend.core.zt_metrics import compute_zt_derived_metrics
 
@@ -229,6 +230,7 @@ def evaluate_normal_candidate(
     is_live_bar: bool = False,
     top3_industries: Optional[Set[str]] = None,
     market_regime: Optional[Dict[str, Any]] = None,
+    wave_info: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Evaluate whether a single stock on `target_date` matches the Normal Shrinking Pullback criteria
@@ -477,12 +479,21 @@ def evaluate_normal_candidate(
     # 8. Strict point-in-time Day-T market regime traffic light
     if market_regime:
         score += float(market_regime.get("normal_delta") or 0.0)
+    # 9. V3.2 Wave stage & 60-day position factor (strictly <= target_date)
+    wi = wave_info or {}
+    wave_num = int(wi.get("wave_num", 1))
+    runup_60d = float(wi.get("runup_60d", 0.0))
+    wave_tag = str(wi.get("wave_tag") or "")
+    wave_level = str(wi.get("wave_level") or "neutral")
+    high_risk_pos = bool(wi.get("high_risk_pos", False))
+    if wi:
+        score += float(wi.get("wave_delta") or 0.0)
 
     score = round(max(10.0, min(99.0, score)), 1)
-    # S-grade reserved for non-20cm, non-N2, non-lanban elite ~20% setups
+    # S-grade reserved for non-20cm, non-N2, non-lanban, non-high-risk late wave elite setups
     grade = (
         "S"
-        if (score >= 72.0 and board_type == "main" and primary_sub != "N2" and zt_qtag != "放量烂板")
+        if (score >= 72.0 and board_type == "main" and primary_sub != "N2" and zt_qtag != "放量烂板" and not high_risk_pos)
         else ("A" if score >= 56.0 else "B")
     )
 
@@ -565,6 +576,17 @@ def evaluate_normal_candidate(
         "zt_first_seal_hhmm": zt_info.get("zt_first_seal_hhmm") or "",
         "zt_seal_style": zt_seal_style,
         "zt_quality_tag": zt_qtag,
+        "wave_num": wave_num,
+        "runup_60d": runup_60d,
+        "wave_tag": wave_tag,
+        "wave_level": wave_level,
+        "high_risk_pos": high_risk_pos,
+        "micro_tag": "",
+        "micro_level": "neutral",
+        "top10_vol_bias": None,
+        "peak_3m_ret": None,
+        "peak_3m_time": "",
+        "fishing_line": False,
     }
 
 
@@ -687,6 +709,13 @@ def scan_normal_candidates(
     hot_themes = _get_hot_themes_3d(conn, target_date)
     top3_inds = get_top3_hot_industries_3d(conn, target_date)
     regime_info = get_point_in_time_market_regime(conn, target_date, use_live_quotes=use_live_quotes)
+    wave_map = compute_wave_position_batch(
+        conn,
+        codes,
+        target_date,
+        last_zt_map={tc: z.get("last_zt_date", "") for tc, z in zt_map.items()},
+        live_quote_map=live_quote_map if use_live_quotes else None,
+    )
     matches: List[Dict[str, Any]] = []
     for code, zinfo in zt_map.items():
         blist = by_code.get(code)
@@ -703,9 +732,44 @@ def scan_normal_candidates(
             is_live_bar=is_live_b,
             top3_industries=top3_inds,
             market_regime=regime_info,
+            wave_info=wave_map.get(code),
         )
         if m:
             matches.append(m)
+
+    # V3.2 1-min intraday microstructure badges (matched stocks only; light -4 penalty for fishing-line only)
+    if matches:
+        micro_map = compute_intraday_micro_batch(
+            [m["ts_code"] for m in matches],
+            target_date=target_date,
+            use_live=use_live_quotes,
+        )
+        for m in matches:
+            mi = micro_map.get(m["ts_code"])
+            if not mi:
+                continue
+            m["micro_tag"] = mi["micro_tag"]
+            m["micro_level"] = mi["micro_level"]
+            m["top10_vol_bias"] = mi["top10_vol_bias"]
+            m["peak_3m_ret"] = mi["peak_3m_ret"]
+            m["peak_3m_time"] = mi["peak_3m_time"]
+            m["fishing_line"] = mi["fishing_line"]
+            mdelta = float(mi.get("micro_delta") or 0.0)
+            if mdelta != 0.0:
+                new_sc = round(max(10.0, min(99.0, float(m["pattern_score"]) + mdelta)), 1)
+                m["pattern_score"] = new_sc
+                m["pattern_grade"] = (
+                    "S"
+                    if (
+                        new_sc >= 72.0
+                        and m["board_type"] == "main"
+                        and m.get("subtype_code") != "N2"
+                        and m.get("zt_quality_tag") != "放量烂板"
+                        and not m.get("high_risk_pos")
+                        and not m.get("fishing_line")
+                    )
+                    else ("A" if new_sc >= 56.0 else "B")
+                )
 
     matches.sort(key=lambda x: (-x["pattern_score"], x["subtype_code"], x["shrink_ratio"]))
     return {
@@ -764,6 +828,17 @@ def _build_normal_meta(m: Dict[str, Any]) -> Dict[str, Any]:
         "zt_first_seal_hhmm": m.get("zt_first_seal_hhmm"),
         "zt_seal_style": m.get("zt_seal_style"),
         "zt_quality_tag": m.get("zt_quality_tag"),
+        "wave_num": m.get("wave_num"),
+        "runup_60d": m.get("runup_60d"),
+        "wave_tag": m.get("wave_tag"),
+        "wave_level": m.get("wave_level"),
+        "high_risk_pos": m.get("high_risk_pos"),
+        "micro_tag": m.get("micro_tag"),
+        "micro_level": m.get("micro_level"),
+        "top10_vol_bias": m.get("top10_vol_bias"),
+        "peak_3m_ret": m.get("peak_3m_ret"),
+        "peak_3m_time": m.get("peak_3m_time"),
+        "fishing_line": m.get("fishing_line"),
     }
 
 
