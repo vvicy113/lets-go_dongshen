@@ -22,7 +22,12 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from backend.core.concept_repo import is_noise_concept, split_concept_text
 from backend.core.feed.tencent_feed import fetch_tencent_batch
 from backend.core.live_market import _estimate_volume_progress_ratio, get_market_session_info
-from backend.core.pattern_v32 import compute_intraday_micro_batch, compute_wave_position_batch
+from backend.core.pattern_v32 import (
+    build_trigger_candidate_pool,
+    compute_intraday_micro_batch,
+    compute_wave_position_batch,
+    detect_sector_ignition_signals,
+)
 from backend.core.stock_utils import extract_reason_themes
 from backend.core.zt_metrics import compute_zt_derived_metrics
 
@@ -48,6 +53,9 @@ DEFAULT_SPECIAL_CONFIG: Dict[str, Any] = {
     "ssp_remove_on_breakdown": True,
     "ssp_breakdown_pct": -5.0,
     "allow_early_preview": False,
+    "include_surge_broken": True,
+    "surge_10cm_min_pct": 9.0,
+    "surge_20cm_min_pct": 17.0,
 }
 
 
@@ -86,6 +94,9 @@ def save_special_config(conn: sqlite3.Connection, patch: Dict[str, Any]) -> Dict
     cfg["exclude_st"] = bool(cfg["exclude_st"])
     cfg["ssp_remove_on_breakdown"] = bool(cfg["ssp_remove_on_breakdown"])
     cfg["allow_early_preview"] = bool(cfg["allow_early_preview"])
+    cfg["include_surge_broken"] = bool(cfg.get("include_surge_broken", True))
+    cfg["surge_10cm_min_pct"] = max(7.0, min(9.8, float(cfg.get("surge_10cm_min_pct", 9.0))))
+    cfg["surge_20cm_min_pct"] = max(12.0, min(19.5, float(cfg.get("surge_20cm_min_pct", 17.0))))
 
     conn.execute(
         """
@@ -503,30 +514,76 @@ def evaluate_doji_candidate(
     if in_top3:
         score += 8.0
 
-    # (7) Prior ZT board quality metrics (最大封单 / 收盘封单 / 留存率 / 板上成交额)
+    # (7) Prior trigger quality metrics (ZT seal anatomy vs V3.3 surge/broken-board empirical calibration)
+    trigger_type = str(zt_info.get("trigger_type") or "zt")
+    trigger_label = str(zt_info.get("trigger_label") or ("20cm涨停·参考" if board_type != "main" else "涨停"))
+    trigger_high_pct = zt_info.get("trigger_high_pct")
+    trigger_close_pct = zt_info.get("trigger_close_pct")
+    if trigger_close_pct is None and zt_bar.get("pct_chg") is not None:
+        trigger_close_pct = round(float(zt_bar["pct_chg"]), 2)
+    ref_only = bool(zt_info.get("ref_only", board_type != "main"))
+    sector_surge_3d = int(zt_info.get("sector_surge_3d") or 0)
+
     zt_turn_wan = zt_info.get("zt_turnover_amount")
     if not zt_turn_wan and zt_bar.get("amount"):
         zt_turn_wan = round(float(zt_bar["amount"]) / 1e4, 2)
-    zt_derived = compute_zt_derived_metrics(
-        seal_amount=zt_info.get("zt_seal_amount"),
-        max_seal_amount=zt_info.get("zt_lu_limit_order"),
-        turnover_amount=zt_turn_wan,
-        board_turnover_amount=zt_info.get("zt_board_turnover_amount"),
-        post_seal_turnover_amount=zt_info.get("zt_post_seal_turnover_amount"),
-        circ_mv=zt_info.get("circ_mv"),
-        free_float=zt_info.get("zt_free_float"),
-        open_times=int(zt_info.get("zt_open_times") or 0),
-        seal_style=str(zt_info.get("zt_seal_style") or ""),
-    )
-    zt_qtag = zt_derived.get("zt_quality_tag") or ""
-    if zt_qtag == "放量烂板":
-        score -= 16.0
-    elif zt_qtag == "缩量一字":
-        score -= 6.0
-    elif zt_qtag in ("巨单强封", "强封锁筹", "健康换手"):
-        score += 4.0
-    if int(zt_info.get("zt_open_times") or 0) == 0:
-        score += 2.0
+    zt_derived: Dict[str, Any] = {}
+    zt_qtag = ""
+    s_blocked_by_trigger = False
+
+    if trigger_type == "zt":
+        zt_derived = compute_zt_derived_metrics(
+            seal_amount=zt_info.get("zt_seal_amount"),
+            max_seal_amount=zt_info.get("zt_lu_limit_order"),
+            turnover_amount=zt_turn_wan,
+            board_turnover_amount=zt_info.get("zt_board_turnover_amount"),
+            post_seal_turnover_amount=zt_info.get("zt_post_seal_turnover_amount"),
+            circ_mv=zt_info.get("circ_mv"),
+            free_float=zt_info.get("zt_free_float"),
+            open_times=int(zt_info.get("zt_open_times") or 0),
+            seal_style=str(zt_info.get("zt_seal_style") or ""),
+        )
+        zt_qtag = zt_derived.get("zt_quality_tag") or ""
+        if zt_qtag == "放量烂板":
+            score -= 16.0
+            s_blocked_by_trigger = True
+        elif zt_qtag == "缩量一字":
+            score -= 6.0
+        elif zt_qtag in ("巨单强封", "强封锁筹", "健康换手"):
+            score += 4.0
+        if int(zt_info.get("zt_open_times") or 0) == 0:
+            score += 2.0
+    elif trigger_type == "surge":
+        # V3.3 Empirical alpha: 10cm surge>=9% unsealed beats ZT on T+1..T+3 (stealth accumulation before sector start!)
+        tcl = float(trigger_close_pct) if trigger_close_pct is not None else 5.0
+        if tcl >= 5.0:
+            zt_qtag = "冲高强承接"
+            score += 5.0
+        elif tcl >= 2.0:
+            zt_qtag = "冲高试盘"
+            score += 2.0
+        else:
+            zt_qtag = "冲高回落"
+            score -= 4.0
+            s_blocked_by_trigger = True
+        if sector_surge_3d >= 4:
+            score += 5.0
+    else:  # broken board
+        # V3.3 Empirical: broken boards in Special underperform in normal days, EXCEPT ice-regime low-pos mis-kills
+        tcl = float(trigger_close_pct) if trigger_close_pct is not None else 4.0
+        reg_name = (market_regime or {}).get("regime") or ""
+        pre_runup = float((wave_info or {}).get("runup_60d") or 0.0)
+        if tcl < 3.0:
+            zt_qtag = "炸板深套"
+            score -= 10.0
+            s_blocked_by_trigger = True
+        elif reg_name == "冰点" and pre_runup < 50.0:
+            zt_qtag = "冰点错杀炸板"
+            score += 4.0
+        else:
+            zt_qtag = "炸板分歧"
+            score -= 6.0
+            s_blocked_by_trigger = True
 
     # (8) Strict point-in-time Day-T market regime traffic light
     if market_regime:
@@ -541,16 +598,16 @@ def evaluate_doji_candidate(
     high_risk_pos = bool(wi.get("high_risk_pos", False))
     if wi:
         score += float(wi.get("wave_delta") or 0.0)
-    max_lb_10d = int(zt_info.get("max_lb") or 1)
+    max_lb_10d = int(zt_info.get("max_lb") or 0)
     if max_lb_10d >= 5:
         score -= 8.0
     is_dragon_pullback = bool(3 <= max_lb_10d <= 4 and runup_60d < 60.0 and board_type == "main")
 
     score = round(max(10.0, min(99.0, score)), 1)
-    # S-grade reserved for elite setups (10cm main + non-lanban + non-high-risk late wave)
+    # S-grade reserved for elite 10cm main-board setups (20cm is always ref_only, never S!)
     grade = (
         "S"
-        if (score >= 76.0 and board_type == "main" and zt_qtag != "放量烂板" and not high_risk_pos)
+        if (score >= 76.0 and board_type == "main" and not ref_only and not s_blocked_by_trigger and not high_risk_pos)
         else ("A" if score >= 58.0 else "B")
     )
 
@@ -633,6 +690,12 @@ def evaluate_doji_candidate(
         "zt_first_seal_hhmm": zt_info.get("zt_first_seal_hhmm") or "",
         "zt_seal_style": zt_info.get("zt_seal_style") or "",
         "zt_quality_tag": zt_qtag,
+        "trigger_type": trigger_type,
+        "trigger_label": trigger_label,
+        "trigger_high_pct": trigger_high_pct,
+        "trigger_close_pct": trigger_close_pct,
+        "ref_only": ref_only,
+        "sector_surge_3d": sector_surge_3d,
         "wave_num": wave_num,
         "runup_60d": runup_60d,
         "wave_tag": wave_tag,
@@ -672,65 +735,20 @@ def scan_special_candidates(
     if target_date not in zt_dates:
         zt_dates = (zt_dates + [target_date])[-lookback:]
 
-    d_ph = ",".join("?" for _ in zt_dates)
-    st_clause = "AND r.is_st = 0" if c.get("exclude_st", True) else ""
-    zt_rows = conn.execute(
-        f"""
-        SELECT r.ts_code,
-               MAX(r.trade_date) AS last_zt_date,
-               COUNT(*) AS zt_cnt,
-               MAX(r.lianban_days) AS max_lb,
-               MAX(COALESCE(NULLIF(r.name, ''), sb.name, r.ts_code)) AS name,
-               MAX(COALESCE(NULLIF(r.industry, ''), sb.industry, '')) AS industry,
-               MAX(COALESCE(NULLIF(r.board_type, ''), sb.board, 'main')) AS board_type,
-               MAX(COALESCE(r.circ_mv, sb.circ_mv)) AS circ_mv
-        FROM limit_up_records r
-        LEFT JOIN stock_basic sb ON r.ts_code = sb.ts_code
-        WHERE r.trade_date IN ({d_ph}) {st_clause}
-        GROUP BY r.ts_code
-        """,
-        zt_dates,
-    ).fetchall()
-
-    if not zt_rows:
-        return {"trade_date": target_date, "candidate_count": 0, "matches": [], "live_quotes": {}, "elapsed_ms": 0}
-
-    zt_map: Dict[str, Dict[str, Any]] = {}
-    for r in zt_rows:
-        item = dict(r)
-        zt_map[item["ts_code"]] = item
+    zt_map, _sector_surge_map = build_trigger_candidate_pool(
+        conn,
+        zt_dates=zt_dates,
+        target_date=target_date,
+        exclude_st=bool(c.get("exclude_st", True)),
+        include_surge_broken=bool(c.get("include_surge_broken", True)),
+        surge_10cm_min_pct=float(c.get("surge_10cm_min_pct", 9.0)),
+        surge_20cm_min_pct=float(c.get("surge_20cm_min_pct", 17.0)),
+    )
+    if not zt_map:
+        return {"trade_date": target_date, "candidate_count": 0, "matches": [], "live_quotes": {}, "sector_ignition": [], "elapsed_ms": 0}
 
     codes = list(zt_map.keys())
     c_ph = ",".join("?" for _ in codes)
-
-    # Pull latest ZT reason, concepts & seal/board-turnover quality metrics per candidate
-    for lr in conn.execute(
-        f"""
-        SELECT ts_code, trade_date, reason, kpl_theme,
-               seal_amount, lu_limit_order, turnover_amount, board_turnover_amount,
-               post_seal_turnover_amount, seal_retain_ratio, free_float,
-               open_times, first_seal_time, seal_style
-        FROM limit_up_records
-        WHERE trade_date IN ({d_ph}) AND ts_code IN ({c_ph})
-        ORDER BY trade_date DESC
-        """,
-        [*zt_dates, *codes],
-    ).fetchall():
-        ent = zt_map.get(lr["ts_code"])
-        if ent and not ent.get("_zt_detail_loaded"):
-            ent["_zt_detail_loaded"] = True
-            ent["reason"] = lr["reason"] or lr["kpl_theme"] or ""
-            tags = [t for t in extract_reason_themes(lr["reason"] or "") + split_concept_text(lr["kpl_theme"] or "") if not is_noise_concept(t)]
-            ent["concepts"] = list(dict.fromkeys(tags))[:3]
-            ent["zt_seal_amount"] = lr["seal_amount"]
-            ent["zt_lu_limit_order"] = lr["lu_limit_order"]
-            ent["zt_turnover_amount"] = lr["turnover_amount"]
-            ent["zt_board_turnover_amount"] = lr["board_turnover_amount"]
-            ent["zt_post_seal_turnover_amount"] = lr["post_seal_turnover_amount"]
-            ent["zt_free_float"] = lr["free_float"]
-            ent["zt_open_times"] = lr["open_times"]
-            ent["zt_first_seal_hhmm"] = (lr["first_seal_time"] or "").split(" ")[-1][:5]
-            ent["zt_seal_style"] = lr["seal_style"] or ""
 
     # Pull historical daily bars across cal_dates
     b_ph = ",".join("?" for _ in cal_dates)
@@ -836,7 +854,8 @@ def scan_special_candidates(
                     if (
                         new_sc >= 76.0
                         and m["board_type"] == "main"
-                        and m.get("zt_quality_tag") != "放量烂板"
+                        and not m.get("ref_only")
+                        and m.get("zt_quality_tag") not in ("放量烂板", "冲高回落", "炸板深套", "炸板分歧")
                         and not m.get("high_risk_pos")
                         and not m.get("fishing_line")
                     )
@@ -844,6 +863,7 @@ def scan_special_candidates(
                 )
 
     matches.sort(key=lambda x: (-x["pattern_score"], x["body_pct"], x["shrink_ratio"]))
+    sector_ignition = detect_sector_ignition_signals(conn, target_date, matches, top3_industries=top3_inds, days=3, limit=8)
     return {
         "trade_date": target_date,
         "candidate_count": len(codes),
@@ -852,6 +872,7 @@ def scan_special_candidates(
         "vol_progress_ratio": round(vol_progress, 3),
         "market_regime": regime_info,
         "top3_industries": sorted(top3_inds),
+        "sector_ignition": sector_ignition,
         "elapsed_ms": round((time.time() - t0) * 1000, 1),
     }
 
@@ -927,6 +948,12 @@ def persist_special_scan(
             "zt_first_seal_hhmm": m.get("zt_first_seal_hhmm"),
             "zt_seal_style": m.get("zt_seal_style"),
             "zt_quality_tag": m.get("zt_quality_tag"),
+            "trigger_type": m.get("trigger_type", "zt"),
+            "trigger_label": m.get("trigger_label", "涨停"),
+            "trigger_high_pct": m.get("trigger_high_pct"),
+            "trigger_close_pct": m.get("trigger_close_pct"),
+            "ref_only": bool(m.get("ref_only", m.get("board_type") != "main")),
+            "sector_surge_3d": m.get("sector_surge_3d", 0),
             "wave_num": m.get("wave_num"),
             "runup_60d": m.get("runup_60d"),
             "wave_tag": m.get("wave_tag"),
@@ -1529,11 +1556,14 @@ def get_special_dashboard_state(
         if win["effective_open"]:
             need_scan = force_scan or win["is_live_scan"]
             if not need_scan:
-                cur_cnt = conn.execute(
-                    "SELECT COUNT(*) FROM special_pool_entries WHERE pool_type='special' AND pattern_id=? AND latest_special_date=?",
+                cur_rows = conn.execute(
+                    "SELECT meta_json FROM special_pool_entries WHERE pool_type='special' AND pattern_id=? AND latest_special_date=?",
                     (PATTERN_ID, target_date),
-                ).fetchone()[0]
-                if cur_cnt == 0:
+                ).fetchall()
+                if not cur_rows:
+                    need_scan = True
+                elif cfg.get("include_surge_broken", True) and not any('"trigger_type"' in (r["meta_json"] or "") for r in cur_rows):
+                    # Auto-refresh stale pre-V3.3 persisted snapshot once so surge/broken triggers appear immediately
                     need_scan = True
             if need_scan:
                 # Use live Tencent quotes when in live session OR today has no archived daily_bars yet
@@ -1758,6 +1788,19 @@ def get_special_dashboard_state(
         conn, target_date, use_live_quotes=bool(not is_historical_view and win.get("is_live_scan"))
     )
 
+    # Normalize trigger metadata defaults for older persisted items
+    for it in special_items + detached_items + ssp_items:
+        bt = str(it.get("board_type") or "main")
+        tt = str(it.get("trigger_type") or "zt")
+        it["trigger_type"] = tt
+        if not it.get("trigger_label"):
+            it["trigger_label"] = "20cm涨停·参考" if (tt == "zt" and bt != "main") else ("涨停" if tt == "zt" else tt)
+        if "ref_only" not in it:
+            it["ref_only"] = bool(bt != "main")
+
+    top3_inds = get_top3_hot_industries_3d(conn, target_date)
+    sector_ignition = detect_sector_ignition_signals(conn, target_date, special_items, top3_industries=top3_inds, days=3, limit=8)
+
     return {
         "window": win,
         "config": cfg,
@@ -1765,9 +1808,14 @@ def get_special_dashboard_state(
         "view_date": target_date,
         "scan_meta": scan_meta,
         "market_regime": regime_info,
+        "sector_ignition": sector_ignition,
         "summary": {
             "special_count": len(special_items),
             "special_s_grade": sum(1 for x in special_items if x.get("pattern_grade") == "S"),
+            "zt_count": sum(1 for x in special_items if x.get("trigger_type", "zt") == "zt"),
+            "surge_count": sum(1 for x in special_items if x.get("trigger_type") == "surge"),
+            "broken_count": sum(1 for x in special_items if x.get("trigger_type") == "broken"),
+            "ref_20cm_count": sum(1 for x in special_items if x.get("ref_only")),
             "detached_count": len(detached_items),
             "ssp_count": len(ssp_items),
             "ssp_surge_count": sum(1 for x in ssp_items if x["is_live_surge"]),

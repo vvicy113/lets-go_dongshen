@@ -661,3 +661,454 @@ def scan_dragon_pullback_watchlist(
         "items": items,
         "elapsed_ms": round((time.time() - t0) * 1000, 1),
     }
+
+
+def _trigger_display_label(trigger_type: str, board_type: str, high_pct: Optional[float] = None) -> str:
+    is_20 = board_type in ("chinext", "star")
+    if trigger_type == "zt":
+        return "20cm涨停·参考" if is_20 else "涨停"
+    if trigger_type == "broken":
+        return "20cm炸板·参考" if is_20 else "炸板分歧"
+    if trigger_type == "surge":
+        return "20cm冲17%+·参考" if is_20 else "冲高9%+试盘"
+    return "涨停"
+
+
+def build_trigger_candidate_pool(
+    conn: sqlite3.Connection,
+    zt_dates: List[str],
+    target_date: str,
+    exclude_st: bool = True,
+    include_surge_broken: bool = True,
+    surge_10cm_min_pct: float = 9.0,
+    surge_20cm_min_pct: float = 17.0,
+) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, int]]:
+    """
+    V3.3 Unified 3-Source Precursor Candidate Pool (strictly zero-look-ahead <= target_date):
+      1. `zt`:     Hit limit-up in `zt_dates` (preserves 100% of V3.2 behavior)
+      2. `broken`: Touched limit-up and broke (`broken_board_records`) in `zt_dates` (< target_date),
+                   for stocks NOT already having a ZT in the window
+      3. `surge`:  Intraday high >= 9.0% (10cm main) OR >= 17.0% (20cm chinext/star, ref-only)
+                   without sealing limit-up, strictly < target_date, for stocks not in ZT
+
+    Returns `(candidate_map, sector_surge_3d_map)` where `sector_surge_3d_map` maps industry ->
+    count of distinct (ts_code, trade_date) strong-pulse events (ZT + broken + surge) in past 3 trading days.
+    """
+    if not zt_dates:
+        return {}, {}
+
+    d_ph = ",".join("?" for _ in zt_dates)
+    st_clause = "AND r.is_st = 0" if exclude_st else ""
+    zt_rows = conn.execute(
+        f"""
+        SELECT r.ts_code,
+               MAX(r.trade_date) AS last_zt_date,
+               COUNT(*) AS zt_cnt,
+               MAX(r.lianban_days) AS max_lb,
+               MAX(COALESCE(NULLIF(r.name, ''), sb.name, r.ts_code)) AS name,
+               MAX(COALESCE(NULLIF(r.industry, ''), sb.industry, '')) AS industry,
+               MAX(COALESCE(NULLIF(r.board_type, ''), sb.board, 'main')) AS board_type,
+               MAX(COALESCE(r.circ_mv, sb.circ_mv)) AS circ_mv
+        FROM limit_up_records r
+        LEFT JOIN stock_basic sb ON r.ts_code = sb.ts_code
+        WHERE r.trade_date IN ({d_ph}) {st_clause}
+        GROUP BY r.ts_code
+        """,
+        zt_dates,
+    ).fetchall()
+
+    zt_map: Dict[str, Dict[str, Any]] = {}
+    for r in zt_rows:
+        item = dict(r)
+        bt = str(item.get("board_type") or "main")
+        item["trigger_type"] = "zt"
+        item["trigger_label"] = _trigger_display_label("zt", bt)
+        item["trigger_high_pct"] = None
+        item["trigger_close_pct"] = None
+        item["ref_only"] = bool(bt != "main")
+        zt_map[item["ts_code"]] = item
+
+    # Enrich ZT rows with latest ZT seal/reason details
+    zt_codes = list(zt_map.keys())
+    if zt_codes:
+        c_ph = ",".join("?" for _ in zt_codes)
+        for lr in conn.execute(
+            f"""
+            SELECT ts_code, trade_date, reason, kpl_theme, pct_chg,
+                   seal_amount, lu_limit_order, turnover_amount, board_turnover_amount,
+                   post_seal_turnover_amount, seal_retain_ratio, free_float,
+                   open_times, first_seal_time, seal_style
+            FROM limit_up_records
+            WHERE trade_date IN ({d_ph}) AND ts_code IN ({c_ph})
+            ORDER BY trade_date DESC
+            """,
+            [*zt_dates, *zt_codes],
+        ).fetchall():
+            ent = zt_map.get(lr["ts_code"])
+            if ent and not ent.get("_zt_detail_loaded"):
+                ent["_zt_detail_loaded"] = True
+                ent["reason"] = lr["reason"] or lr["kpl_theme"] or ""
+                tags = [
+                    t
+                    for t in extract_reason_themes(lr["reason"] or "") + split_concept_text(lr["kpl_theme"] or "")
+                    if not is_noise_concept(t)
+                ]
+                ent["concepts"] = list(dict.fromkeys(tags))[:3]
+                ent["zt_seal_amount"] = lr["seal_amount"]
+                ent["zt_lu_limit_order"] = lr["lu_limit_order"]
+                ent["zt_turnover_amount"] = lr["turnover_amount"]
+                ent["zt_board_turnover_amount"] = lr["board_turnover_amount"]
+                ent["zt_post_seal_turnover_amount"] = lr["post_seal_turnover_amount"]
+                ent["zt_free_float"] = lr["free_float"]
+                ent["zt_open_times"] = lr["open_times"]
+                ent["zt_first_seal_hhmm"] = (lr["first_seal_time"] or "").split(" ")[-1][:5]
+                ent["zt_seal_style"] = lr["seal_style"] or ""
+                ent["trigger_close_pct"] = round(float(lr["pct_chg"]), 2) if lr["pct_chg"] is not None else None
+
+    # Precompute 3-day industry strong-pulse counts (strictly <= target_date)
+    d3 = zt_dates[-3:] if len(zt_dates) >= 3 else list(zt_dates)
+    d3_ph = ",".join("?" for _ in d3)
+    sector_pulse_events: Dict[str, set] = defaultdict(set)
+    for r in conn.execute(
+        f"""
+        SELECT r.ts_code, r.trade_date, COALESCE(NULLIF(r.industry, ''), sb.industry, '') AS ind
+        FROM limit_up_records r
+        LEFT JOIN stock_basic sb ON r.ts_code = sb.ts_code
+        WHERE r.trade_date IN ({d3_ph}) AND r.is_st = 0
+        """,
+        d3,
+    ).fetchall():
+        if r["ind"]:
+            sector_pulse_events[r["ind"]].add((r["ts_code"], r["trade_date"]))
+
+    m10_mult = 1.0 + float(surge_10cm_min_pct) / 100.0
+    m20_mult = 1.0 + float(surge_20cm_min_pct) / 100.0
+    for r in conn.execute(
+        f"""
+        SELECT d.ts_code, d.trade_date, sb.industry AS ind
+        FROM daily_bars d
+        JOIN stock_basic sb ON d.ts_code = sb.ts_code
+        WHERE d.trade_date IN ({d3_ph})
+          AND sb.is_st = 0
+          AND d.pre_close > 0
+          AND (
+            (sb.board = 'main' AND d.high >= d.pre_close * ?)
+            OR (sb.board IN ('chinext', 'star') AND d.high >= d.pre_close * ?)
+          )
+        """,
+        [*d3, m10_mult, m20_mult],
+    ).fetchall():
+        if r["ind"]:
+            sector_pulse_events[r["ind"]].add((r["ts_code"], r["trade_date"]))
+
+    sector_surge_3d_map = {ind: len(ev) for ind, ev in sector_pulse_events.items()}
+
+    # Add non-ZT `broken` and `surge` candidates from strictly prior dates in the window
+    prev_dates = [d for d in zt_dates if d < target_date]
+    if include_surge_broken and prev_dates:
+        p_ph = ",".join("?" for _ in prev_dates)
+        zb_pairs: Dict[Tuple[str, str], dict] = {}
+        for r in conn.execute(
+            f"""
+            SELECT b.ts_code, b.trade_date, b.pct_chg, b.open_times, b.first_seal_time,
+                   COALESCE(NULLIF(b.name, ''), sb.name, b.ts_code) AS name,
+                   COALESCE(NULLIF(b.industry, ''), sb.industry, '') AS industry,
+                   COALESCE(NULLIF(b.board_type, ''), sb.board, 'main') AS board_type,
+                   COALESCE(b.circ_mv, sb.circ_mv) AS circ_mv,
+                   sb.is_st AS sb_is_st,
+                   sb.concepts AS sb_concepts
+            FROM broken_board_records b
+            LEFT JOIN stock_basic sb ON b.ts_code = sb.ts_code
+            WHERE b.trade_date IN ({p_ph})
+            """,
+            prev_dates,
+        ).fetchall():
+            if exclude_st and (int(r["sb_is_st"] or 0) == 1 or "ST" in str(r["name"] or "").upper()):
+                continue
+            bt = str(r["board_type"] or "main")
+            if bt == "bse":
+                continue
+            zb_pairs[(r["ts_code"], r["trade_date"])] = dict(r)
+
+        # Query strong intraday surges in daily_bars (10cm >=9% OR 20cm >=17%) + all broken_board bars
+        st_sb_clause = "AND sb.is_st = 0" if exclude_st else ""
+        pulse_by_code: Dict[str, Dict[str, Any]] = {}
+        for r in conn.execute(
+            f"""
+            SELECT d.ts_code, d.trade_date, d.high, d.close, d.pre_close, d.pct_chg,
+                   sb.name, sb.industry, sb.board AS board_type, sb.circ_mv, sb.concepts
+            FROM daily_bars d
+            JOIN stock_basic sb ON d.ts_code = sb.ts_code
+            WHERE d.trade_date IN ({p_ph})
+              {st_sb_clause}
+              AND sb.board IN ('main', 'chinext', 'star')
+              AND d.pre_close > 0
+              AND (
+                (sb.board = 'main' AND d.high >= d.pre_close * ?)
+                OR (sb.board IN ('chinext', 'star') AND d.high >= d.pre_close * ?)
+              )
+            ORDER BY d.trade_date DESC
+            """,
+            [*prev_dates, m10_mult, m20_mult],
+        ).fetchall():
+            tc = r["ts_code"]
+            if tc in zt_map or tc in pulse_by_code:
+                continue
+            td = r["trade_date"]
+            bt = str(r["board_type"] or "main")
+            hi_pct = round((float(r["high"]) / float(r["pre_close"]) - 1.0) * 100.0, 2)
+            cl_pct = round(float(r["pct_chg"]), 2) if r["pct_chg"] is not None else round((float(r["close"]) / float(r["pre_close"]) - 1.0) * 100.0, 2)
+            zb_row = zb_pairs.get((tc, td))
+            ttype = "broken" if zb_row else "surge"
+            pulse_by_code[tc] = {
+                "ts_code": tc,
+                "last_zt_date": td,
+                "zt_cnt": 0,
+                "max_lb": 0,
+                "name": r["name"] or tc,
+                "industry": r["industry"] or "",
+                "board_type": bt,
+                "circ_mv": r["circ_mv"],
+                "trigger_type": ttype,
+                "trigger_label": _trigger_display_label(ttype, bt, hi_pct),
+                "trigger_high_pct": hi_pct,
+                "trigger_close_pct": cl_pct,
+                "ref_only": bool(bt != "main"),
+                "zt_open_times": int(zb_row.get("open_times") or 1) if zb_row else 0,
+                "zt_first_seal_hhmm": ((zb_row.get("first_seal_time") or "").split(" ")[-1][:5]) if zb_row else "",
+                "zt_seal_style": "broken" if zb_row else "surge",
+                "_raw_concepts": r["concepts"] or "",
+            }
+
+        # Also ensure any broken_board record whose bar was slightly below threshold (e.g. rounding) is included
+        for (tc, td), zb_row in sorted(zb_pairs.items(), key=lambda kv: kv[0][1], reverse=True):
+            if tc in zt_map:
+                continue
+            existing = pulse_by_code.get(tc)
+            if existing and existing["last_zt_date"] >= td:
+                continue
+            bt = str(zb_row.get("board_type") or "main")
+            cl_pct = round(float(zb_row["pct_chg"]), 2) if zb_row.get("pct_chg") is not None else None
+            hi_est = 20.0 if bt in ("chinext", "star") else 10.0
+            pulse_by_code[tc] = {
+                "ts_code": tc,
+                "last_zt_date": td,
+                "zt_cnt": 0,
+                "max_lb": 0,
+                "name": zb_row.get("name") or tc,
+                "industry": zb_row.get("industry") or "",
+                "board_type": bt,
+                "circ_mv": zb_row.get("circ_mv"),
+                "trigger_type": "broken",
+                "trigger_label": _trigger_display_label("broken", bt, hi_est),
+                "trigger_high_pct": hi_est,
+                "trigger_close_pct": cl_pct,
+                "ref_only": bool(bt != "main"),
+                "zt_open_times": int(zb_row.get("open_times") or 1),
+                "zt_first_seal_hhmm": (zb_row.get("first_seal_time") or "").split(" ")[-1][:5],
+                "zt_seal_style": "broken",
+                "_raw_concepts": zb_row.get("sb_concepts") or "",
+            }
+
+        # Hydrate concepts & reason for non-ZT candidates from stock_concept_index / stock_basic
+        extra_codes = list(pulse_by_code.keys())
+        if extra_codes:
+            e_ph = ",".join("?" for _ in extra_codes)
+            concept_map: Dict[str, List[str]] = defaultdict(list)
+            for cr in conn.execute(
+                f"SELECT ts_code, concept_name FROM stock_concept_index WHERE ts_code IN ({e_ph})",
+                extra_codes,
+            ).fetchall():
+                cname = str(cr["concept_name"] or "").strip()
+                if cname and not is_noise_concept(cname) and cname not in concept_map[cr["ts_code"]]:
+                    concept_map[cr["ts_code"]].append(cname)
+
+            for tc, ent in pulse_by_code.items():
+                tags = list(concept_map.get(tc, []))
+                if not tags and ent.get("_raw_concepts"):
+                    tags = [t for t in split_concept_text(ent["_raw_concepts"]) if not is_noise_concept(t)]
+                ent["concepts"] = list(dict.fromkeys(tags))[:3]
+                hi_s = f"冲+{ent['trigger_high_pct']:.1f}%" if ent.get("trigger_high_pct") is not None else ""
+                cl_s = f"/收{ent['trigger_close_pct']:+.1f}%" if ent.get("trigger_close_pct") is not None else ""
+                tag_s = "+".join(ent["concepts"][:2]) if ent["concepts"] else (ent.get("industry") or "")
+                prefix = "炸板" if ent["trigger_type"] == "broken" else "试盘"
+                ent["reason"] = f"[{prefix}{hi_s}{cl_s}] {tag_s}".strip()
+                ent.pop("_raw_concepts", None)
+                zt_map[tc] = ent
+
+    # Attach 3-day sector surge resonance count to every candidate
+    for ent in zt_map.values():
+        ind = str(ent.get("industry") or "")
+        ent["sector_surge_3d"] = int(sector_surge_3d_map.get(ind, 0)) if ind else 0
+
+    return zt_map, sector_surge_3d_map
+
+
+def detect_sector_ignition_signals(
+    conn: sqlite3.Connection,
+    target_date: str,
+    matches: List[Dict[str, Any]],
+    top3_industries: Optional[set] = None,
+    days: int = 3,
+    limit: int = 8,
+) -> List[Dict[str, Any]]:
+    """
+    V3.3 Sector Pre-Ignition / Stealth Accumulation Radar (strictly <= target_date).
+    Detects industries where multiple stocks have quietly pulsed (10cm >=9% / 20cm >=17% / broken / ZT)
+    over the past 3 trading days and are now forming shrinking pullbacks (Special / Normal).
+    Highlights BOTH:
+      - `ignition` (🌱 启动前兆): NOT yet a Top-3 ZT consensus theme, but >=2-3 pulse stocks + pullback staging
+      - `mainline` (🔥 主线蓄势): Active Top-3 mainstream theme with pullback candidates
+    """
+    d_rows = conn.execute(
+        "SELECT cal_date FROM trade_calendar WHERE is_open = 1 AND cal_date <= ? ORDER BY cal_date DESC LIMIT ?",
+        (target_date, max(2, days)),
+    ).fetchall()
+    d_win = [r[0] for r in d_rows]
+    if not d_win:
+        return []
+    ph = ",".join("?" for _ in d_win)
+
+    ind_zt: Dict[str, set] = defaultdict(set)
+    ind_broken: Dict[str, set] = defaultdict(set)
+    ind_surge10: Dict[str, set] = defaultdict(set)
+    ind_pioneer20: Dict[str, set] = defaultdict(set)
+    sample_names: Dict[str, Dict[str, str]] = defaultdict(dict)
+
+    for r in conn.execute(
+        f"""
+        SELECT r.ts_code, COALESCE(NULLIF(r.name, ''), sb.name, r.ts_code) AS name,
+               COALESCE(NULLIF(r.industry, ''), sb.industry, '') AS ind,
+               COALESCE(NULLIF(r.board_type, ''), sb.board, 'main') AS bt
+        FROM limit_up_records r
+        LEFT JOIN stock_basic sb ON r.ts_code = sb.ts_code
+        WHERE r.trade_date IN ({ph}) AND r.is_st = 0
+        """,
+        d_win,
+    ).fetchall():
+        ind = str(r["ind"] or "").strip()
+        if not ind:
+            continue
+        ind_zt[ind].add(r["ts_code"])
+        if r["bt"] in ("chinext", "star"):
+            ind_pioneer20[ind].add(r["ts_code"])
+        sample_names[ind][r["ts_code"]] = r["name"]
+
+    for r in conn.execute(
+        f"""
+        SELECT b.ts_code, COALESCE(NULLIF(b.name, ''), sb.name, b.ts_code) AS name,
+               COALESCE(NULLIF(b.industry, ''), sb.industry, '') AS ind,
+               COALESCE(NULLIF(b.board_type, ''), sb.board, 'main') AS bt
+        FROM broken_board_records b
+        LEFT JOIN stock_basic sb ON b.ts_code = sb.ts_code
+        WHERE b.trade_date IN ({ph}) AND COALESCE(sb.is_st, 0) = 0
+        """,
+        d_win,
+    ).fetchall():
+        ind = str(r["ind"] or "").strip()
+        if not ind:
+            continue
+        if r["ts_code"] not in ind_zt[ind]:
+            ind_broken[ind].add(r["ts_code"])
+        if r["bt"] in ("chinext", "star"):
+            ind_pioneer20[ind].add(r["ts_code"])
+        sample_names[ind][r["ts_code"]] = r["name"]
+
+    for r in conn.execute(
+        f"""
+        SELECT d.ts_code, sb.name, sb.industry AS ind, sb.board AS bt
+        FROM daily_bars d
+        JOIN stock_basic sb ON d.ts_code = sb.ts_code
+        WHERE d.trade_date IN ({ph})
+          AND sb.is_st = 0
+          AND d.pre_close > 0
+          AND (
+            (sb.board = 'main' AND d.high >= d.pre_close * 1.09)
+            OR (sb.board IN ('chinext', 'star') AND d.high >= d.pre_close * 1.17)
+          )
+        """,
+        d_win,
+    ).fetchall():
+        ind = str(r["ind"] or "").strip()
+        if not ind:
+            continue
+        tc = r["ts_code"]
+        if r["bt"] in ("chinext", "star"):
+            ind_pioneer20[ind].add(tc)
+        elif tc not in ind_zt[ind] and tc not in ind_broken[ind]:
+            ind_surge10[ind].add(tc)
+        sample_names[ind][tc] = r["name"]
+
+    matches_by_ind: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for m in matches or []:
+        ind = str(m.get("industry") or "").strip()
+        if ind:
+            matches_by_ind[ind].append(m)
+
+    top3 = top3_industries or set()
+    all_inds = set(ind_zt.keys()) | set(ind_broken.keys()) | set(ind_surge10.keys()) | set(ind_pioneer20.keys()) | set(matches_by_ind.keys())
+
+    out: List[Dict[str, Any]] = []
+    for ind in all_inds:
+        zt_n = len(ind_zt[ind])
+        brk_n = len(ind_broken[ind])
+        s10_n = len(ind_surge10[ind])
+        p20_n = len(ind_pioneer20[ind])
+        all_pulse = ind_zt[ind] | ind_broken[ind] | ind_surge10[ind] | ind_pioneer20[ind]
+        pulse_total = len(all_pulse)
+        m_list = matches_by_ind.get(ind, [])
+        m_10cm = [x for x in m_list if not x.get("ref_only")]
+        m_20cm = [x for x in m_list if x.get("ref_only")]
+        m_non_zt = [x for x in m_list if x.get("trigger_type") in ("surge", "broken")]
+
+        # Must have meaningful pulse clustering AND/OR pullback staging
+        if pulse_total < 3 and len(m_list) < 2:
+            continue
+        if len(m_list) == 0 and (s10_n + brk_n + p20_n) < 3:
+            continue
+
+        is_top3 = ind in top3
+        # Pre-ignition: NOT already top3 climax, has stealth pulses (surge10/broken/20cm pioneer) + pullback staging
+        is_ignition = bool((not is_top3) and (s10_n + brk_n + p20_n >= 2) and (len(m_list) >= 1 or pulse_total >= 4))
+        stage = "ignition" if is_ignition else ("mainline" if is_top3 else "warming")
+        stage_label = "🌱 启动前兆" if stage == "ignition" else ("🔥 主线蓄势" if stage == "mainline" else "👀 异动升温")
+
+        # Ignition strength score: favors stealth non-ZT pulses + 20cm pioneers + 10cm buyable pullbacks
+        ig_score = round(
+            s10_n * 3.0 + brk_n * 2.0 + p20_n * 2.5 + zt_n * 1.5 + len(m_10cm) * 4.0 + len(m_non_zt) * 2.5 + (4.0 if stage == "ignition" else 0.0),
+            1,
+        )
+
+        # Pick notable pioneers (20cm / surge10 / ZT)
+        pioneer_tags = []
+        for tc in list(ind_pioneer20[ind])[:2]:
+            pioneer_tags.append(f"{sample_names[ind].get(tc, tc)}(20cm)")
+        for tc in list(ind_surge10[ind])[:2]:
+            pioneer_tags.append(f"{sample_names[ind].get(tc, tc)}(冲9%)")
+        for tc in list(ind_zt[ind])[:2]:
+            if len(pioneer_tags) < 4:
+                pioneer_tags.append(f"{sample_names[ind].get(tc, tc)}(板)")
+
+        out.append(
+            {
+                "industry": ind,
+                "stage": stage,
+                "stage_label": stage_label,
+                "ignition_score": ig_score,
+                "pulse_total_3d": pulse_total,
+                "zt_cnt_3d": zt_n,
+                "surge10_cnt_3d": s10_n,
+                "broken_cnt_3d": brk_n,
+                "pioneer_20cm_cnt_3d": p20_n,
+                "match_total": len(m_list),
+                "match_10cm_cnt": len(m_10cm),
+                "match_20cm_ref_cnt": len(m_20cm),
+                "match_non_zt_cnt": len(m_non_zt),
+                "match_codes": [x["ts_code"] for x in m_list[:6]],
+                "match_names": [x.get("name", x["ts_code"]) for x in m_list[:6]],
+                "pioneers": pioneer_tags[:4],
+            }
+        )
+
+    out.sort(key=lambda x: (0 if x["stage"] == "ignition" else (1 if x["stage"] == "mainline" else 2), -x["ignition_score"], -x["match_10cm_cnt"]))
+    return out[:limit]

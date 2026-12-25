@@ -952,6 +952,28 @@ export interface SpecialPatternConfig {
   ssp_remove_on_breakdown: boolean;
   ssp_breakdown_pct: number;
   allow_early_preview: boolean;
+  include_surge_broken?: boolean;
+  surge_10cm_min_pct?: number;
+  surge_20cm_min_pct?: number;
+}
+
+export interface SectorIgnitionItem {
+  industry: string;
+  stage: 'ignition' | 'mainline' | 'warming' | string;
+  stage_label: string;
+  ignition_score: number;
+  pulse_total_3d: number;
+  zt_cnt_3d: number;
+  surge10_cnt_3d: number;
+  broken_cnt_3d: number;
+  pioneer_20cm_cnt_3d: number;
+  match_total: number;
+  match_10cm_cnt: number;
+  match_20cm_ref_cnt: number;
+  match_non_zt_cnt: number;
+  match_codes: string[];
+  match_names: string[];
+  pioneers: string[];
 }
 
 export interface SpecialWindowStatus {
@@ -1031,6 +1053,12 @@ export interface SpecialPatternItem {
   zt_first_seal_hhmm?: string;
   zt_seal_style?: string;
   zt_quality_tag?: string;
+  trigger_type?: 'zt' | 'surge' | 'broken' | string;
+  trigger_label?: string;
+  trigger_high_pct?: number | null;
+  trigger_close_pct?: number | null;
+  ref_only?: boolean;
+  sector_surge_3d?: number;
   wave_num?: number;
   runup_60d?: number;
   wave_tag?: string;
@@ -1166,6 +1194,7 @@ export interface SpecialDashboardState {
   is_historical_view: boolean;
   view_date: string;
   market_regime?: PatternMarketRegime;
+  sector_ignition?: SectorIgnitionItem[];
   scan_meta: {
     candidate_count: number;
     elapsed_ms: number;
@@ -1174,6 +1203,10 @@ export interface SpecialDashboardState {
   summary: {
     special_count: number;
     special_s_grade: number;
+    zt_count?: number;
+    surge_count?: number;
+    broken_count?: number;
+    ref_20cm_count?: number;
     detached_count: number;
     ssp_count: number;
     ssp_surge_count: number;
@@ -1235,6 +1268,9 @@ export interface NormalPatternConfig {
   ssn_expire_zt_days: number;
   ssn_remove_on_breakdown: boolean;
   ssn_breakdown_pct: number;
+  include_surge_broken?: boolean;
+  surge_10cm_min_pct?: number;
+  surge_20cm_min_pct?: number;
 }
 
 export interface NormalWindowStatus {
@@ -1316,6 +1352,12 @@ export interface NormalPatternItem {
   zt_first_seal_hhmm?: string;
   zt_seal_style?: string;
   zt_quality_tag?: string;
+  trigger_type?: 'zt' | 'surge' | 'broken' | string;
+  trigger_label?: string;
+  trigger_high_pct?: number | null;
+  trigger_close_pct?: number | null;
+  ref_only?: boolean;
+  sector_surge_3d?: number;
   wave_num?: number;
   runup_60d?: number;
   wave_tag?: string;
@@ -1389,6 +1431,7 @@ export interface NormalDashboardState {
   is_historical_view: boolean;
   view_date: string;
   market_regime?: PatternMarketRegime;
+  sector_ignition?: SectorIgnitionItem[];
   scan_meta: {
     candidate_count: number;
     elapsed_ms: number;
@@ -1398,6 +1441,10 @@ export interface NormalDashboardState {
     normal_count: number;
     normal_s_grade: number;
     normal_sa_grade: number;
+    zt_count?: number;
+    surge_count?: number;
+    broken_count?: number;
+    ref_20cm_count?: number;
     detached_count: number;
     ssn_count: number;
     ssn_surge_count: number;

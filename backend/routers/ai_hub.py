@@ -1,0 +1,74 @@
+"""AI-First Real-Time Intelligence Hub Router (`/api/ai-hub/*`)."""
+from typing import List, Optional
+
+from fastapi import APIRouter, Query
+from pydantic import BaseModel
+
+from backend.core.ai_hub import (
+    fetch_live_sector_rankings,
+    get_concept_5d_evolution,
+    get_market_pulse_bundle,
+    get_sector_anatomy,
+    run_batch_stock_checkup,
+)
+from backend.db.sqlite import db_session
+
+router = APIRouter(prefix="/api/ai-hub", tags=["ai-hub"])
+
+
+@router.get("/sectors/live")
+def api_ai_hub_live_sectors(
+    limit: int = Query(15, ge=5, le=30),
+    force: bool = Query(False),
+):
+    """Full-market live surging/inflow/declining concept & industry boards."""
+    with db_session() as conn:
+        return fetch_live_sector_rankings(conn, limit=limit, force=force)
+
+
+@router.get("/sector/anatomy")
+def api_ai_hub_sector_anatomy(
+    name: str = Query(..., description="板块/概念/行业名称"),
+    plate_code: Optional[str] = Query(None, description="可选财联社板块代码，如 cls80130"),
+    trade_date: Optional[str] = Query(None),
+    live: Optional[bool] = Query(None),
+):
+    """Deep dissection of stocks inside a sector and their ecological/lead-lag/bridge relationships."""
+    with db_session() as conn:
+        return get_sector_anatomy(conn, name=name, plate_code=plate_code, trade_date=trade_date, live=live)
+
+
+@router.get("/concept/evolution")
+def api_ai_hub_concept_evolution(
+    name: str = Query(..., description="概念/行业名称"),
+    days: int = Query(5, ge=3, le=10),
+    trade_date: Optional[str] = Query(None),
+    live: Optional[bool] = Query(None),
+):
+    """Multi-day (default 5d) ladder & lifecycle evolution for a concept/sector."""
+    with db_session() as conn:
+        return get_concept_5d_evolution(conn, name=name, days=days, trade_date=trade_date, live=live)
+
+
+@router.get("/market-pulse")
+def api_ai_hub_market_pulse(
+    trade_date: Optional[str] = Query(None),
+    live: Optional[bool] = Query(None),
+    include_patterns: bool = Query(True),
+):
+    """One-call high-density market snapshot: regime, ladder, live sectors, sector ignition radar, holdings."""
+    with db_session() as conn:
+        return get_market_pulse_bundle(conn, trade_date=trade_date, live=live, include_patterns=include_patterns)
+
+
+class StockCheckupPayload(BaseModel):
+    stocks: List[str]
+    trade_date: Optional[str] = None
+    live: Optional[bool] = None
+
+
+@router.post("/stock-checkup")
+def api_ai_hub_stock_checkup(payload: StockCheckupPayload):
+    """One-call 360-degree checkup for 1..20 stocks (codes or Chinese names)."""
+    with db_session() as conn:
+        return run_batch_stock_checkup(conn, codes_or_names=payload.stocks, trade_date=payload.trade_date, live=payload.live)

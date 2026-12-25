@@ -97,6 +97,9 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
   // Filters (default: S+A精选 per user confirmation!)
   const [gradeFilter, setGradeFilter] = useState<'SA' | 'S' | 'ALL'>('SA');
   const [subtypeFilter, setSubtypeFilter] = useState<'all' | 'N1' | 'N2' | 'N3' | 'N4' | 'strong_seal'>('all');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'zt' | 'surge' | 'broken'>('all');
+  const [hideRef20cm, setHideRef20cm] = useState(false);
+  const [selectedIndustry, setSelectedIndustry] = useState<string>('');
   const [hideHighWave, setHideHighWave] = useState(false);
   const [ssnFilter, setSsnFilter] = useState<'all' | 'surge' | 'breakout' | 'expiring'>('all');
   const [searchKw, setSearchKw] = useState('');
@@ -225,6 +228,9 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
       list = list.filter((x) => x.subtype_code === subtypeFilter || (x.matched_subtypes || []).includes(subtypeFilter));
     }
 
+    if (sourceFilter !== 'all') list = list.filter((x) => (x.trigger_type || 'zt') === sourceFilter);
+    if (hideRef20cm) list = list.filter((x) => !x.ref_only && x.board_type === 'main');
+    if (selectedIndustry) list = list.filter((x) => x.industry === selectedIndustry);
     if (hideHighWave) list = list.filter((x) => !x.high_risk_pos && (x.wave_num ?? 1) < 3 && (x.runup_60d ?? 0) < 100);
 
     const kw = searchKw.trim().toLowerCase();
@@ -238,7 +244,7 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
       );
     }
     return list;
-  }, [state?.normal_items, gradeFilter, subtypeFilter, hideHighWave, searchKw]);
+  }, [state?.normal_items, gradeFilter, subtypeFilter, sourceFilter, hideRef20cm, selectedIndustry, hideHighWave, searchKw]);
 
   const filteredSsn = useMemo(() => {
     let list = [...(state?.ssn_items || [])];
@@ -571,6 +577,14 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                 />
                 SSN 放量破位大阴（≤{draftCfg.ssn_breakdown_pct}% 跌破低点）自动淘汰
               </label>
+              <label className="flex items-center gap-1.5 text-cyan-300 cursor-pointer" title="同步纳入10cm主板冲高≥9%/炸板，以及20cm冲高≥17%/炸板（仅作主线参考，不进S级）">
+                <input
+                  type="checkbox"
+                  checked={draftCfg.include_surge_broken !== false}
+                  onChange={(e) => setDraftCfg({ ...draftCfg, include_surge_broken: e.target.checked })}
+                />
+                纳入冲高≥9%/炸板试盘（含20cm≥17%主线参考）
+              </label>
               <label className="flex items-center gap-1.5 text-amber-300 cursor-pointer">
                 <input
                   type="checkbox"
@@ -733,6 +747,53 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-3 items-start">
           {/* Left 7 Cols */}
           <div className="xl:col-span-7 space-y-3">
+            {activeSubTab === 'normal' && (state?.sector_ignition?.length ?? 0) > 0 && (
+              <div className="rounded-xl bg-terminal-surface border border-emerald-500/30 px-3 py-2 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-semibold text-emerald-300 flex items-center gap-1.5">
+                    🌱 板块启动前兆 & 试盘蓄势雷达
+                    <span className="text-[10px] font-normal text-slate-400">
+                      （近3日冲高9%+/20cm≥17%/炸板聚集 + 今日缩量回调 · 点击筛选板块）
+                    </span>
+                  </span>
+                  {selectedIndustry && (
+                    <button
+                      onClick={() => setSelectedIndustry('')}
+                      className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-amber-300 hover:bg-slate-700"
+                    >
+                      清除板块筛选: {selectedIndustry} ✕
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {(state?.sector_ignition || []).map((ig) => {
+                    const activeInd = selectedIndustry === ig.industry;
+                    return (
+                      <button
+                        key={ig.industry}
+                        onClick={() => setSelectedIndustry((prev) => (prev === ig.industry ? '' : ig.industry))}
+                        title={`近3日试盘总计${ig.pulse_total_3d}只（板${ig.zt_cnt_3d}/冲9% ${ig.surge10_cnt_3d}/炸${ig.broken_cnt_3d}/20cm先锋${ig.pioneer_20cm_cnt_3d}）· 先锋: ${ig.pioneers.join('、')}`}
+                        className={`text-[11px] px-2 py-1 rounded-lg border transition flex items-center gap-1.5 ${
+                          activeInd
+                            ? 'bg-emerald-500/25 text-emerald-100 border-emerald-400 font-semibold'
+                            : ig.stage === 'ignition'
+                            ? 'bg-emerald-500/10 text-emerald-200 border-emerald-500/35 hover:bg-emerald-500/20'
+                            : 'bg-terminal-bg/80 text-slate-300 border-terminal-border hover:border-amber-500/40'
+                        }`}
+                      >
+                        <span>{ig.stage_label}</span>
+                        <span className="font-semibold">{ig.industry}</span>
+                        <span className="font-mono text-[10px] text-slate-400">
+                          试盘{ig.pulse_total_3d} · 回调{ig.match_10cm_cnt}
+                          {ig.match_20cm_ref_cnt > 0 ? `+${ig.match_20cm_ref_cnt}参` : ''}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {activeSubTab === 'normal' ? (
               <div className="rounded-xl bg-terminal-surface border border-terminal-border overflow-hidden">
                 <div className="px-3.5 py-2 border-b border-terminal-border bg-terminal-elevated/40 space-y-1.5 text-xs">
@@ -808,6 +869,48 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                       🛡️ 屏蔽三波+/翻倍
                     </button>
                   </div>
+
+                  {/* V3.3 Trigger Source Filter Row */}
+                  <div className="flex items-center justify-between gap-2 flex-wrap text-[11px]">
+                    <div className="flex items-center gap-1 flex-wrap">
+                      <span className="text-[10px] text-slate-500 mr-0.5">前驱源:</span>
+                      {(
+                        [
+                          ['all', '全源'],
+                          ['zt', `涨停 (${state?.summary.zt_count ?? 0})`],
+                          ['surge', `🚀 冲高9%+试盘 (${state?.summary.surge_count ?? 0})`],
+                          ['broken', `⚡ 炸板分歧 (${state?.summary.broken_count ?? 0})`],
+                        ] as const
+                      ).map(([k, lbl]) => (
+                        <button
+                          key={k}
+                          onClick={() => setSourceFilter(k)}
+                          className={`px-2 py-0.5 rounded border transition ${
+                            sourceFilter === k
+                              ? k === 'surge'
+                                ? 'bg-cyan-500/20 text-cyan-200 border-cyan-500/50 font-semibold'
+                                : k === 'broken'
+                                ? 'bg-purple-500/20 text-purple-200 border-purple-500/50 font-semibold'
+                                : 'bg-emerald-500/20 text-emerald-200 border-emerald-500/45 font-semibold'
+                              : 'bg-terminal-bg/60 text-slate-400 border-terminal-border hover:text-slate-200'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      onClick={() => setHideRef20cm((v) => !v)}
+                      title="20cm创业/科创股仅作为识别主线与先锋风向参考，开启后只看可买10cm主板"
+                      className={`px-2 py-0.5 rounded border transition text-[11px] ${
+                        hideRef20cm
+                          ? 'bg-sky-500/20 text-sky-200 border-sky-500/45 font-semibold'
+                          : 'bg-terminal-bg/60 text-slate-400 border-terminal-border hover:text-slate-200'
+                      }`}
+                    >
+                      {hideRef20cm ? '仅看10cm可买' : `含20cm参考 (${state?.summary.ref_20cm_count ?? 0})`}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="divide-y divide-terminal-border/45 max-h-[calc(100vh-290px)] overflow-y-auto">
@@ -850,6 +953,28 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                               <span className="font-mono text-[11px] text-slate-400">{item.ts_code.split('.')[0]}</span>
                               {board && (
                                 <span className={`text-[10px] px-1 rounded border ${board.cls}`}>{board.label}</span>
+                              )}
+                              {item.ref_only && (
+                                <span className="text-[10px] px-1 py-0.2 rounded bg-slate-800/90 text-sky-300 border border-sky-500/40" title="20cm 创业/科创标的仅作主线风向参考，永不评S级">
+                                  主线参考
+                                </span>
+                              )}
+                              {item.trigger_type === 'surge' && (
+                                <span
+                                  title={`前驱试盘日(${item.last_zt_date}) 最高+${item.trigger_high_pct ?? '--'}% / 收${item.trigger_close_pct != null ? fmtPct(item.trigger_close_pct) : '--'}`}
+                                  className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/18 text-cyan-200 border border-cyan-500/45 font-medium"
+                                >
+                                  🚀 {item.trigger_label || '冲高9%+试盘'}
+                                  {item.trigger_high_pct != null ? ` ${item.trigger_high_pct.toFixed(1)}%` : ''}
+                                </span>
+                              )}
+                              {item.trigger_type === 'broken' && (
+                                <span
+                                  title={`前驱炸板日(${item.last_zt_date}) 收${item.trigger_close_pct != null ? fmtPct(item.trigger_close_pct) : '--'}`}
+                                  className="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/18 text-purple-200 border border-purple-500/45 font-medium"
+                                >
+                                  ⚡ {item.trigger_label || '炸板分歧'}
+                                </span>
                               )}
                               <span className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${sub.cls}`}>
                                 {sub.label}
@@ -913,7 +1038,17 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                                 {(item.bounce_days ?? 0) === 0 ? ' (纯缩)' : ` (${item.bounce_days}日微放)`}
                               </span>
                               <span>·</span>
-                              <span className="font-mono">末涨停 {item.last_zt_date.slice(5)}</span>
+                              <span className="font-mono">
+                                {item.trigger_type === 'surge'
+                                  ? '试盘日'
+                                  : item.trigger_type === 'broken'
+                                  ? '炸板日'
+                                  : '末涨停'}{' '}
+                                {item.last_zt_date.slice(5)}
+                                {item.trigger_type && item.trigger_type !== 'zt' && item.trigger_close_pct != null
+                                  ? ` (收${item.trigger_close_pct > 0 ? '+' : ''}${item.trigger_close_pct.toFixed(1)}%)`
+                                  : ''}
+                              </span>
                               {item.concepts && item.concepts.length > 0 && (
                                 <div className="flex items-center gap-1">
                                   {item.concepts.slice(0, 2).map((cn) => (

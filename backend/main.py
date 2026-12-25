@@ -9,6 +9,7 @@ from backend.core.scheduler import auto_scheduler
 from backend.db.sqlite import init_db
 from backend.routers import (
     ai,
+    ai_hub,
     anchors,
     backtest,
     chart,
@@ -70,6 +71,7 @@ app.include_router(ledger.router)
 app.include_router(lhb.router)
 app.include_router(radar.router)
 app.include_router(ai.router)
+app.include_router(ai_hub.router)
 app.include_router(backtest.router)
 app.include_router(special.router)
 app.include_router(normal.router)

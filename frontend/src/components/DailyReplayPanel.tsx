@@ -69,6 +69,12 @@ interface ReplayItem {
   reason: string;
   in_top3_ind: boolean;
   hold_zt_open: boolean;
+  board_type?: string;
+  trigger_type?: string;
+  trigger_label?: string;
+  trigger_high_pct?: number | null;
+  trigger_close_pct?: number | null;
+  ref_only?: boolean;
   wave_num?: number;
   runup_60d?: number;
   wave_tag?: string;
@@ -143,7 +149,7 @@ export const DailyReplayPanel: React.FC<DailyReplayPanelProps> = ({ onOpenDrawer
 
   // Controls
   const [startDate, setStartDate] = useState<'2025-10-01' | '2026-01-01' | '2026-08-01'>('2025-10-01');
-  const [statTab, setStatTab] = useState<'grade' | 'wave' | 'regime' | 'month' | 'pattern' | 'mainstream'>('grade');
+  const [statTab, setStatTab] = useState<'grade' | 'source' | 'wave' | 'regime' | 'month' | 'pattern' | 'mainstream'>('grade');
   const [monthFilter, setMonthFilter] = useState<string>('all');
   const [regimeFilter, setRegimeFilter] = useState<string>('all');
   const [poolTab, setPoolTab] = useState<'special' | 'normal'>('special');
@@ -353,7 +359,8 @@ export const DailyReplayPanel: React.FC<DailyReplayPanelProps> = ({ onOpenDrawer
               <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                 <div className="flex items-center gap-1.5 flex-wrap">
                   {[
-                    { id: 'grade', label: '按 V3.2 分级 (S/A/B)' },
+                    { id: 'grade', label: '按 V3.3 分级 (S/A/B)' },
+                    { id: 'source', label: '按触发源 (涨停/冲高9%+/炸板/20cm)' },
                     { id: 'wave', label: '按波段位置 (1/2/3波)' },
                     { id: 'regime', label: '按市场水位（核心）' },
                     { id: 'month', label: '按月份明细' },
@@ -414,6 +421,21 @@ export const DailyReplayPanel: React.FC<DailyReplayPanelProps> = ({ onOpenDrawer
                         ))}
                       </>
                     )}
+                    {statTab === 'source' &&
+                      (data.by_trigger_source || []).flatMap((src: any) => [
+                        <MiniStatsRow
+                          key={`sp-src-${src.key}`}
+                          label={`Special · ${src.label}`}
+                          tag={src.key === 'surge_main' ? '先手金矿' : src.key === 'ref_20cm' ? '仅参考' : ''}
+                          s={src.special}
+                        />,
+                        <MiniStatsRow
+                          key={`nm-src-${src.key}`}
+                          label={`Normal  · ${src.label}`}
+                          tag={src.key === 'surge_main' ? '趋势延续' : src.key === 'ref_20cm' ? '仅参考' : ''}
+                          s={src.normal}
+                        />,
+                      ])}
                     {statTab === 'wave' && data.by_wave && (
                       <>
                         {(['首波低位', '二波中位', '中高位', '三波震荡', '三波高位', '翻倍高位'] as const).map((wt) => (
@@ -821,6 +843,21 @@ export const DailyReplayPanel: React.FC<DailyReplayPanelProps> = ({ onOpenDrawer
                               {it.in_top3_ind && (
                                 <span className="text-[9px] px-1 rounded bg-orange-500/20 text-orange-300 border border-orange-500/40">
                                   主线
+                                </span>
+                              )}
+                              {it.trigger_type === 'surge' && (
+                                <span className="text-[9px] px-1 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-500/45">
+                                  {it.ref_only ? '20cm冲17%+' : '冲高9%+'}
+                                </span>
+                              )}
+                              {it.trigger_type === 'broken' && (
+                                <span className="text-[9px] px-1 rounded bg-purple-500/20 text-purple-200 border border-purple-500/45">
+                                  {it.ref_only ? '20cm炸板' : '炸板'}
+                                </span>
+                              )}
+                              {it.ref_only && (!it.trigger_type || it.trigger_type === 'zt') && (
+                                <span className="text-[9px] px-1 rounded bg-slate-800 text-sky-300 border border-sky-500/40">
+                                  20cm参考
                                 </span>
                               )}
                               {it.wave_tag && (

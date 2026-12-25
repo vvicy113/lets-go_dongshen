@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from backend.core.pattern_normal import get_normal_config, scan_normal_candidates
 from backend.core.pattern_special import get_special_config, scan_special_candidates
 
-REPLAY_CACHE_VERSION = 3
+REPLAY_CACHE_VERSION = 4
 
 
 def _avg(vals: List[Optional[float]]) -> Optional[float]:
@@ -127,6 +127,11 @@ def _compact_item(
         "in_top3_ind": bool(ind and ind in top3_inds),
         "hold_zt_open": bool(m.get("hold_zt_open")),
         "board_type": m.get("board_type") or "main",
+        "trigger_type": m.get("trigger_type") or "zt",
+        "trigger_label": m.get("trigger_label") or ("20cm涨停·参考" if (m.get("board_type") or "main") != "main" else "涨停"),
+        "trigger_high_pct": m.get("trigger_high_pct"),
+        "trigger_close_pct": m.get("trigger_close_pct"),
+        "ref_only": bool(m.get("ref_only", (m.get("board_type") or "main") != "main")),
         "wave_num": m.get("wave_num"),
         "runup_60d": m.get("runup_60d"),
         "wave_tag": m.get("wave_tag") or "",
@@ -304,12 +309,18 @@ def _ensure_replay_cache(
             "special": {
                 **s_stat,
                 "s_cnt": sum(1 for x in spec_items if x["grade"] == "S"),
+                "surge_cnt": sum(1 for x in spec_items if x.get("trigger_type") == "surge"),
+                "broken_cnt": sum(1 for x in spec_items if x.get("trigger_type") == "broken"),
+                "ref_20cm_cnt": sum(1 for x in spec_items if x.get("ref_only")),
                 "best": s_best,
                 "worst": s_worst,
             },
             "normal": {
                 **n_stat,
                 "n1_cnt": sum(1 for x in norm_items if x["subtype"] == "N1"),
+                "surge_cnt": sum(1 for x in norm_items if x.get("trigger_type") == "surge"),
+                "broken_cnt": sum(1 for x in norm_items if x.get("trigger_type") == "broken"),
+                "ref_20cm_cnt": sum(1 for x in norm_items if x.get("ref_only")),
                 "best": n_best,
                 "worst": n_worst,
             },
@@ -434,6 +445,32 @@ def get_daily_replay_overview(
         "special": {wt: _bucket_stats([x for x in all_spec if x.get("wave_tag") == wt]) for wt in wave_tags},
         "normal": {wt: _bucket_stats([x for x in all_norm if x.get("wave_tag") == wt]) for wt in wave_tags},
     }
+    by_trigger_source = [
+        {
+            "key": "zt_main",
+            "label": "10cm 主板涨停",
+            "special": _bucket_stats([x for x in all_spec if x.get("trigger_type", "zt") == "zt" and not x.get("ref_only")]),
+            "normal": _bucket_stats([x for x in all_norm if x.get("trigger_type", "zt") == "zt" and not x.get("ref_only")]),
+        },
+        {
+            "key": "surge_main",
+            "label": "10cm 冲高≥9%试盘",
+            "special": _bucket_stats([x for x in all_spec if x.get("trigger_type") == "surge" and not x.get("ref_only")]),
+            "normal": _bucket_stats([x for x in all_norm if x.get("trigger_type") == "surge" and not x.get("ref_only")]),
+        },
+        {
+            "key": "broken_main",
+            "label": "10cm 主板炸板",
+            "special": _bucket_stats([x for x in all_spec if x.get("trigger_type") == "broken" and not x.get("ref_only")]),
+            "normal": _bucket_stats([x for x in all_norm if x.get("trigger_type") == "broken" and not x.get("ref_only")]),
+        },
+        {
+            "key": "ref_20cm",
+            "label": "20cm 主线参考(板/冲17%/炸)",
+            "special": _bucket_stats([x for x in all_spec if x.get("ref_only")]),
+            "normal": _bucket_stats([x for x in all_norm if x.get("ref_only")]),
+        },
+    ]
 
     evaluated_days = sum(1 for d in days if d.get("next_date"))
     return {
@@ -454,6 +491,7 @@ def get_daily_replay_overview(
         "by_mainstream": by_mainstream,
         "by_quality": by_quality,
         "by_wave": by_wave,
+        "by_trigger_source": by_trigger_source,
         "days": days,
     }
 
@@ -461,13 +499,13 @@ def get_daily_replay_overview(
 def get_daily_replay_day(conn: sqlite3.Connection, trade_date: str) -> Dict[str, Any]:
     """Return full point-in-time Special & Normal candidate lists + T+1..T+3 outcomes for one day."""
     row = conn.execute(
-        "SELECT trade_date, next_date, summary_json, special_json, normal_json FROM daily_pattern_replay_cache WHERE trade_date=?",
+        "SELECT trade_date, next_date, cache_version, summary_json, special_json, normal_json FROM daily_pattern_replay_cache WHERE trade_date=?",
         (trade_date,),
     ).fetchone()
-    if not row:
-        _ensure_replay_cache(conn, start_date=trade_date, end_date=None, force_refresh=False)
+    if not row or int(row["cache_version"] or 0) != REPLAY_CACHE_VERSION:
+        _ensure_replay_cache(conn, start_date=trade_date, end_date=trade_date, force_refresh=True)
         row = conn.execute(
-            "SELECT trade_date, next_date, summary_json, special_json, normal_json FROM daily_pattern_replay_cache WHERE trade_date=?",
+            "SELECT trade_date, next_date, cache_version, summary_json, special_json, normal_json FROM daily_pattern_replay_cache WHERE trade_date=?",
             (trade_date,),
         ).fetchone()
     if not row:
