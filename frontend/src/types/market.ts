@@ -1073,6 +1073,9 @@ export interface SpecialPatternItem {
   price_cap_block_s?: boolean;
   is_repeat_signal?: boolean;
   stale_tag?: string;
+  burst_tag?: string;
+  burst_level?: 'elite' | 'high' | 'offense' | string;
+  burst_tip?: string;
   micro_tag?: string;
   micro_level?: 'good' | 'neutral' | 'warn' | 'danger' | string;
   top10_vol_bias?: number | null;
@@ -1174,6 +1177,16 @@ export interface SspTrackItem {
   zt_first_seal_hhmm?: string;
   zt_seal_style?: string;
   zt_quality_tag?: string;
+  burst_tag?: string;
+  burst_level?: string;
+  burst_tip?: string;
+  auction_open_pct?: number | null;
+  auction_amt_wan?: number | null;
+  auction_ratio_pct?: number | null;
+  auction_mult?: number | null;
+  auction_tag?: string;
+  auction_level?: 'ignite' | 'good' | 'neutral' | 'warn' | 'danger' | string;
+  auction_action?: string;
 }
 
 export interface SpecialAuditLogItem {
@@ -1211,6 +1224,7 @@ export interface SpecialDashboardState {
   summary: {
     special_count: number;
     special_s_grade: number;
+    burst_count?: number;
     zt_count?: number;
     surge_count?: number;
     broken_count?: number;
@@ -1218,6 +1232,7 @@ export interface SpecialDashboardState {
     detached_count: number;
     ssp_count: number;
     ssp_surge_count: number;
+    ssp_auction_ignite_count?: number;
     ssp_breakout_count: number;
   };
   special_items: SpecialPatternItem[];
@@ -1379,6 +1394,9 @@ export interface NormalPatternItem {
   price_cap_block_s?: boolean;
   is_repeat_signal?: boolean;
   stale_tag?: string;
+  burst_tag?: string;
+  burst_level?: 'elite' | 'high' | 'offense' | string;
+  burst_tip?: string;
   micro_tag?: string;
   micro_level?: 'good' | 'neutral' | 'warn' | 'danger' | string;
   top10_vol_bias?: number | null;
@@ -1439,6 +1457,16 @@ export interface SsnTrackItem {
   zt_first_seal_hhmm?: string;
   zt_seal_style?: string;
   zt_quality_tag?: string;
+  burst_tag?: string;
+  burst_level?: string;
+  burst_tip?: string;
+  auction_open_pct?: number | null;
+  auction_amt_wan?: number | null;
+  auction_ratio_pct?: number | null;
+  auction_mult?: number | null;
+  auction_tag?: string;
+  auction_level?: 'ignite' | 'good' | 'neutral' | 'warn' | 'danger' | string;
+  auction_action?: string;
 }
 
 export interface NormalDashboardState {
@@ -1457,6 +1485,7 @@ export interface NormalDashboardState {
     normal_count: number;
     normal_s_grade: number;
     normal_sa_grade: number;
+    burst_count?: number;
     zt_count?: number;
     surge_count?: number;
     broken_count?: number;
@@ -1464,6 +1493,7 @@ export interface NormalDashboardState {
     detached_count: number;
     ssn_count: number;
     ssn_surge_count: number;
+    ssn_auction_ignite_count?: number;
     ssn_breakout_count: number;
     subtype_counts: Record<string, number>;
   };

@@ -24,10 +24,13 @@ from backend.core.feed.tencent_feed import fetch_tencent_batch
 from backend.core.live_market import _estimate_volume_progress_ratio, get_market_session_info
 from backend.core.pattern_v32 import (
     build_trigger_candidate_pool,
+    compute_burst_tag_v34,
     compute_intraday_micro_batch,
     compute_price_cap_v34,
     compute_wave_position_batch,
     detect_sector_ignition_signals,
+    diagnose_call_auction_signal,
+    fetch_call_auction_batch,
     resolve_pit_circ_mv_map,
 )
 from backend.core.stock_utils import extract_reason_themes
@@ -688,6 +691,20 @@ def evaluate_doji_candidate(
         if (score >= 76.0 and board_type == "main" and not ref_only and not s_blocked_v34)
         else ("A" if score >= 58.0 else "B")
     )
+    burst = compute_burst_tag_v34(
+        "special",
+        board_type=board_type,
+        ref_only=ref_only,
+        pattern_grade=grade,
+        trigger_type=trigger_type,
+        max_lb=max_lb_10d,
+        circ_mv=circ_mv,
+        zt_quality_tag=zt_qtag,
+        theme_resonance=in_top3,
+        wave_tag=wave_tag,
+        runup_60d=runup_60d,
+        regime=str((market_regime or {}).get("regime") or ""),
+    )
 
     # Inline volume sparkline from peak day -> today
     sparkline = []
@@ -787,6 +804,9 @@ def evaluate_doji_candidate(
         "is_repeat_signal": is_repeat_signal,
         "stale_tag": stale_tag,
         "s_blocked_v34": s_blocked_v34,
+        "burst_tag": burst["burst_tag"],
+        "burst_level": burst["burst_level"],
+        "burst_tip": burst["burst_tip"],
         "micro_tag": "",
         "micro_level": "neutral",
         "top10_vol_bias": None,
@@ -957,6 +977,23 @@ def scan_special_candidates(
                     )
                     else ("A" if new_sc >= 58.0 else "B")
                 )
+                b_re = compute_burst_tag_v34(
+                    "special",
+                    board_type=m["board_type"],
+                    ref_only=bool(m.get("ref_only")),
+                    pattern_grade=m["pattern_grade"],
+                    trigger_type=str(m.get("trigger_type") or "zt"),
+                    max_lb=int(m.get("max_lb_10d") or 0),
+                    circ_mv=float(m.get("circ_mv") or 0.0),
+                    zt_quality_tag=str(m.get("zt_quality_tag") or ""),
+                    theme_resonance=bool(m.get("theme_resonance")),
+                    wave_tag=str(m.get("wave_tag") or ""),
+                    runup_60d=float(m.get("runup_60d") or 0.0),
+                    regime=str((regime_info or {}).get("regime") or ""),
+                )
+                m["burst_tag"] = b_re["burst_tag"]
+                m["burst_level"] = b_re["burst_level"]
+                m["burst_tip"] = b_re["burst_tip"]
 
     matches.sort(key=lambda x: (-x["pattern_score"], x["body_pct"], x["shrink_ratio"]))
     sector_ignition = detect_sector_ignition_signals(conn, target_date, matches, top3_industries=top3_inds, days=3, limit=8)
@@ -1063,6 +1100,9 @@ def persist_special_scan(
             "price_cap_block_s": m.get("price_cap_block_s", False),
             "is_repeat_signal": m.get("is_repeat_signal", False),
             "stale_tag": m.get("stale_tag", ""),
+            "burst_tag": m.get("burst_tag", ""),
+            "burst_level": m.get("burst_level", ""),
+            "burst_tip": m.get("burst_tip", ""),
             "micro_tag": m.get("micro_tag"),
             "micro_level": m.get("micro_level"),
             "top10_vol_bias": m.get("top10_vol_bias"),
@@ -1665,8 +1705,8 @@ def get_special_dashboard_state(
                 ).fetchall()
                 if not cur_rows:
                     need_scan = True
-                elif not any('"price_cap_tag"' in (r["meta_json"] or "") for r in cur_rows):
-                    # Auto-refresh stale pre-V3.4 persisted snapshot once so V3.4 price×cap & >=30亿 rules apply immediately
+                elif not any('"burst_tag"' in (r["meta_json"] or "") for r in cur_rows):
+                    # Auto-refresh stale snapshot once so V3.4 price×cap + burst tags apply immediately
                     need_scan = True
             if need_scan:
                 # Use live Tencent quotes when in live session OR today has no archived daily_bars yet
@@ -1806,17 +1846,44 @@ def get_special_dashboard_state(
                 "is_live_surge": is_live_surge,
                 "is_live_zt": bool(lq and lq.get("is_limit_up")),
                 "gain_since_trigger": gain_since,
+                **meta,
                 "days_since_zt": days_since_zt,
                 "days_remaining": days_remaining,
                 "days_tracked": days_tracked,
-                **meta,
             }
         )
 
-    # Sort SSP: live surging/breakout first -> highest gain -> newest special date
+    # Hydrate 09:25 call-auction diagnostics on active SSP items (for morning ignition & hold/sell radar)
+    if ssp_items:
+        auc_map = fetch_call_auction_batch(
+            conn,
+            [x["ts_code"] for x in ssp_items],
+            target_date=win["active_date"],
+            use_live=bool(win.get("is_live_session") or win.get("market_phase") in ("auction", "pre_open")),
+        )
+        for it in ssp_items:
+            ai = auc_map.get(it["ts_code"])
+            if not ai:
+                continue
+            diag = diagnose_call_auction_signal(
+                "pullback",
+                open_pct=ai.get("open_pct"),
+                auc_ratio_pct=ai.get("auc_ratio_pct"),
+                auc_mult=ai.get("auc_mult"),
+                days_since_zt=int(it.get("days_since_zt") or 0),
+            )
+            it["auction_open_pct"] = ai.get("open_pct")
+            it["auction_amt_wan"] = ai.get("auc_amt_wan")
+            it["auction_ratio_pct"] = ai.get("auc_ratio_pct")
+            it["auction_mult"] = ai.get("auc_mult")
+            it["auction_tag"] = diag["auction_tag"]
+            it["auction_level"] = diag["auction_level"]
+            it["auction_action"] = diag["auction_action"]
+
+    # Sort SSP: live surging/breakout first -> auction ignition -> highest gain -> newest special date
     ssp_items.sort(
         key=lambda x: (
-            0 if x["is_live_surge"] else (1 if x["status"] == "breakout" else 2),
+            0 if x["is_live_surge"] else (1 if x.get("auction_level") == "ignite" else (2 if x["status"] == "breakout" else 3)),
             -(x["current_pct_chg"] if x["current_pct_chg"] is not None else -99.0),
             -(int(x["latest_special_date"].replace("-", "")) if x["latest_special_date"] else 0),
         )
@@ -1915,6 +1982,7 @@ def get_special_dashboard_state(
         "summary": {
             "special_count": len(special_items),
             "special_s_grade": sum(1 for x in special_items if x.get("pattern_grade") == "S"),
+            "burst_count": sum(1 for x in special_items if x.get("burst_tag")),
             "zt_count": sum(1 for x in special_items if x.get("trigger_type", "zt") == "zt"),
             "surge_count": sum(1 for x in special_items if x.get("trigger_type") == "surge"),
             "broken_count": sum(1 for x in special_items if x.get("trigger_type") == "broken"),
@@ -1922,6 +1990,7 @@ def get_special_dashboard_state(
             "detached_count": len(detached_items),
             "ssp_count": len(ssp_items),
             "ssp_surge_count": sum(1 for x in ssp_items if x["is_live_surge"]),
+            "ssp_auction_ignite_count": sum(1 for x in ssp_items if x.get("auction_level") == "ignite"),
             "ssp_breakout_count": sum(1 for x in ssp_items if x["status"] == "breakout"),
         },
         "special_items": special_items,

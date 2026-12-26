@@ -37,9 +37,11 @@ from backend.core.concept_repo import is_noise_concept, split_concept_text
 from backend.core.feed.tencent_feed import fetch_tencent_batch
 from backend.core.stock_utils import extract_reason_themes
 
-# Lightweight in-memory TTL cache for live Tencent 1-min microstructure fetches (60s)
+# Lightweight in-memory TTL cache for live Tencent 1-min microstructure & 09:30 auction fetches (60s)
 _LIVE_MICRO_CACHE: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
 _LIVE_MICRO_TTL_SEC = 60.0
+_LIVE_AUCTION_CACHE: Dict[Tuple[str, str], Tuple[float, Dict[str, Any]]] = {}
+_LIVE_AUCTION_TTL_SEC = 60.0
 
 
 def _count_swing_waves(bars_asc: List[Dict[str, Any]]) -> int:
@@ -749,6 +751,495 @@ def compute_price_cap_v34(
     if 50.0 <= mv < 100.0:
         return {"price_cap_delta": 3.0, "price_cap_tag": "常规中盘", "price_cap_level": "neutral", "price_cap_block_s": False}
     return {"price_cap_delta": 0.0, "price_cap_tag": "常规轻盘", "price_cap_level": "neutral", "price_cap_block_s": False}
+
+
+def compute_burst_tag_v34(
+    strategy: str,
+    *,
+    board_type: str,
+    ref_only: bool,
+    pattern_grade: str,
+    trigger_type: str,
+    max_lb: int,
+    circ_mv: float,
+    zt_quality_tag: str,
+    theme_resonance: bool,
+    wave_tag: str,
+    runup_60d: float,
+    regime: str,
+    subtype_code: str = "",
+) -> Dict[str, str]:
+    """
+    P0-1 Empirical Limit-Up & 2nd-Wave Burst Gene Radar (pure additive overlay — never mutates V3.4 score/grade!).
+    Calibrated on 2026 full-year 238 trading days (21,900+ zero-look-ahead 10cm >=30亿 signals, H1 & H2 positive):
+      - Hard guardrails: excludes 20cm ref_only, >=5B old dragons, doubled >=100%, and 3-wave high traps.
+      - Special:
+          1. 🔥S级连板星:   V3.4 S-grade + 2~4B ZT (T+1 ZT 7.1%, 5d ZT 20.5%, 5d>=15% 15.7%, T+1 +1.19%)
+          2. 🔥强封主线星:  Strong-seal ZT + Top3 mainline + <80亿 + non-climax (5d>=20% 10.5%, T+1 +0.98%)
+          3. 🐉3~4板龙回头: 3~4B ZT shrinking Doji + non-climax (T+1 ZT 11.1%, 3d ZT 29.6%, 5d ZT 33.8%)
+      - Normal:
+          1. 🔥2板首阴反包: N1 + 2B ZT + 30~100亿 + non-climax (T+1 ZT 10.3%, 3d ZT 20.7%, T+1 +1.60%)
+          2. 🚀趋势中段二波: non-N2 + ZT + 1~2 wave mid-high (60d 60~99%) + non-climax (T+1 ZT 8.0%, 3d ZT 18.6%)
+    """
+    empty = {"burst_tag": "", "burst_level": "", "burst_tip": ""}
+    if board_type != "main" or ref_only:
+        return empty
+    if trigger_type != "zt":
+        return empty
+    if max_lb >= 5 or runup_60d >= 100.0 or wave_tag in ("翻倍高位", "三波高位"):
+        return empty
+
+    mv = float(circ_mv or 0.0)
+    if strategy == "special":
+        if pattern_grade == "S" and 2 <= max_lb <= 4:
+            return {
+                "burst_tag": "🔥S级连板星",
+                "burst_level": "elite",
+                "burst_tip": "配方A · V3.4 Special-S + 前期2~4板真涨停（2026全年T+1板7.1% / 5日板20.5% / 5日≥15% 15.7% / T+1均收+1.19%，大面仅8.3%）",
+            }
+        if zt_quality_tag in ("巨单强封", "强封锁筹") and theme_resonance and 0 < mv < 80.0 and regime != "高潮":
+            return {
+                "burst_tag": "🔥强封主线星",
+                "burst_level": "high",
+                "burst_tip": "配方B · 强封大单 + 主线Top3 + 流通<80亿 + 非高潮（2026全年3日板13.2% / 5日≥20% 10.5% / T+1均收+0.98%）",
+            }
+        if 3 <= max_lb <= 4 and regime != "高潮":
+            return {
+                "burst_tag": "🐉3~4板龙回头",
+                "burst_level": "offense",
+                "burst_tip": "配方D1 · 3~4板真涨停缩量十字星龙回头（2026全年T+1板11.1% / 3日板29.6% / 5日板33.8% / T+1+0.32%，忌Normal阴线接刀，需严守竞价止损）",
+            }
+        return empty
+
+    # Normal strategy
+    if subtype_code == "N2":
+        return empty
+    if subtype_code == "N1" and max_lb == 2 and 0 < mv < 100.0 and regime != "高潮":
+        return {
+            "burst_tag": "🔥2板首阴反包",
+            "burst_level": "elite",
+            "burst_tip": "配方C · N1首阴急缩 + 前期2板真涨停 + 30~100亿 + 非高潮（2026全年T+1板10.3% / 3日板20.7% / 5日板25.0% / T+1均收+1.60%）",
+        }
+    if wave_tag == "中高位" and regime != "高潮":
+        return {
+            "burst_tag": "🚀趋势中段二波",
+            "burst_level": "offense",
+            "burst_tip": "配方D2 · 1~2波趋势主升中段(60日涨60~99%)回踩Normal（2026全年T+1板8.0% / 3日板18.6% / 5日板25.5% / T+1均收+0.24%）",
+        }
+    return empty
+
+
+def _load_local_1min_auction(ts_code: str, trade_date: str) -> Optional[Tuple[float, float, float]]:
+    """Fast 2-line reader for exact 09:30 call auction (open_price, vol_hands, amt_wan) from local 1-min CSV."""
+    ymd = trade_date.replace("-", "")
+    year = ymd[:4]
+    sym, _, ex = ts_code.upper().partition(".")
+    pref = ("sh" if ex == "SH" else ("bj" if ex == "BJ" else "sz")) + sym
+    candidates = [
+        Path(DEFAULT_DATAS_DIR) / year / "每日数据" / ymd / "1min" / f"{pref}.csv",
+        Path(MINUTES_LAKE_DIR) / "1min" / year / f"{sym}_{ex}_{ymd}.csv",
+        Path(MINUTES_LAKE_DIR) / "1min" / year / f"{ts_code.upper()}_{ymd}.csv",
+    ]
+    fp = next((p for p in candidates if p.exists()), None)
+    if fp is None:
+        return None
+    try:
+        with open(fp, "r", encoding="utf-8", errors="ignore") as fh:
+            rdr = csv.reader(fh)
+            hdr = next(rdr, None)
+            if not hdr:
+                return None
+            cols = [c.strip().lstrip("\ufeff") for c in hdr]
+            idx = {n: i for i, n in enumerate(cols)}
+            ti = idx.get("时间", idx.get("time", 1))
+            oi = idx.get("开盘", idx.get("开盘价", idx.get("open", 2)))
+            vi = idx.get("成交量", idx.get("vol", idx.get("volume", 6)))
+            ai = idx.get("成交额", idx.get("amount", 7))
+            for _ in range(4):
+                row = next(rdr, None)
+                if not row or len(row) <= max(ti, oi, vi):
+                    break
+                hhmm = row[ti].strip().split()[-1][:5]
+                if hhmm in ("09:30", "09:25"):
+                    op = float(row[oi])
+                    vol = float(row[vi])
+                    amt_yuan = float(row[ai]) if (ai is not None and ai < len(row) and row[ai]) else (op * vol * 100.0)
+                    return (op, vol, round(amt_yuan / 1e4, 2))
+    except Exception:
+        return None
+    return None
+
+
+def _fetch_tencent_0930_auction(ts_code: str, target_date: str) -> Optional[Tuple[float, float, float]]:
+    """Fetch exact 09:30 call-auction bar from Tencent minute endpoint (free, ~120ms)."""
+    sym, _, ex = ts_code.upper().partition(".")
+    qcode = ("sh" if ex == "SH" else "sz") + sym
+    url = f"https://web.ifzq.gtimg.cn/appstock/app/minute/query?code={qcode}"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        raw = urllib.request.urlopen(req, timeout=2.5).read().decode("utf-8", errors="ignore")
+        payload = json.loads(raw)
+        d_obj = ((payload.get("data") or {}).get(qcode) or {}).get("data") or {}
+        qdate_raw = str(d_obj.get("date") or "")
+        if len(qdate_raw) == 8:
+            qdate = f"{qdate_raw[:4]}-{qdate_raw[4:6]}-{qdate_raw[6:8]}"
+            if qdate != target_date:
+                return None
+        arr = d_obj.get("data") or []
+        if not arr:
+            return None
+        for row in arr[:3]:
+            parts = str(row).split()
+            if len(parts) >= 3 and parts[0] in ("0930", "0925"):
+                op = float(parts[1])
+                vol = float(parts[2])
+                amt_yuan = float(parts[3]) if len(parts) >= 4 else (op * vol * 100.0)
+                return (op, vol, round(amt_yuan / 1e4, 2))
+    except Exception:
+        return None
+    return None
+
+
+def fetch_call_auction_batch(
+    conn: sqlite3.Connection,
+    codes: List[str],
+    target_date: str,
+    use_live: bool = False,
+    max_live_minute_fetch: int = 36,
+) -> Dict[str, Dict[str, Any]]:
+    """
+    Resolve exact 09:25/09:30 call-auction metrics for a batch of stocks strictly <= target_date:
+      - `open_price`, `pre_close`, `open_pct`, `auc_amt_wan`, `prev_day_amt_wan`,
+        `auc_ratio_pct` (竞昨比%), `prev_auc_amt_wan`, `auc_mult` (竞价倍量), `auc_source`.
+    Source priority:
+      1) Live 09:20~09:29 Tencent snapshot (instant batch, exact pre-open auction!)
+      2) SQLite `kpl_auction_records` & `limit_up_records`
+      3) Fast local 1-min CSV `09:30` row
+      4) Live/latest-day Tencent 1-min `0930` bar (concurrent, 60s TTL cache)
+    """
+    clean = list(dict.fromkeys(c.upper() for c in codes if c))
+    if not clean:
+        return {}
+
+    # Find previous trading date strictly < target_date
+    p_row = conn.execute(
+        "SELECT cal_date FROM trade_calendar WHERE is_open = 1 AND cal_date < ? ORDER BY cal_date DESC LIMIT 1",
+        (target_date,),
+    ).fetchone()
+    prev_date = str(p_row["cal_date"]) if p_row else ""
+    if not prev_date:
+        p2 = conn.execute(
+            "SELECT MAX(trade_date) AS d FROM daily_bars WHERE trade_date < ?",
+            (target_date,),
+        ).fetchone()
+        prev_date = str(p2["d"]) if (p2 and p2["d"]) else ""
+
+    c_ph = ",".join("?" for _ in clean)
+    prev_bars: Dict[str, Dict[str, Any]] = {}
+    if prev_date:
+        for r in conn.execute(
+            f"SELECT ts_code, close, amount FROM daily_bars WHERE trade_date = ? AND ts_code IN ({c_ph})",
+            [prev_date, *clean],
+        ).fetchall():
+            prev_bars[r["ts_code"]] = dict(r)
+
+    cur_bars: Dict[str, Dict[str, Any]] = {}
+    for r in conn.execute(
+        f"SELECT ts_code, open, close, pre_close, pct_chg, amount FROM daily_bars WHERE trade_date = ? AND ts_code IN ({c_ph})",
+        [target_date, *clean],
+    ).fetchall():
+        cur_bars[r["ts_code"]] = dict(r)
+
+    # DB exact auction records for target_date & prev_date
+    kpl_cur: Dict[str, Dict[str, Any]] = {}
+    kpl_prev: Dict[str, float] = {}
+    dates_q = [d for d in (target_date, prev_date) if d]
+    if dates_q:
+        d_ph = ",".join("?" for _ in dates_q)
+        for r in conn.execute(
+            f"SELECT ts_code, trade_date, bid_amount, bid_pct_chg FROM kpl_auction_records WHERE trade_date IN ({d_ph}) AND ts_code IN ({c_ph}) AND bid_amount > 0",
+            [*dates_q, *clean],
+        ).fetchall():
+            if r["trade_date"] == target_date:
+                kpl_cur[r["ts_code"]] = dict(r)
+            elif r["trade_date"] == prev_date:
+                kpl_prev[r["ts_code"]] = float(r["bid_amount"])
+
+        for r in conn.execute(
+            f"SELECT ts_code, trade_date, auction_amount, auction_pct FROM limit_up_records WHERE trade_date IN ({d_ph}) AND ts_code IN ({c_ph}) AND auction_amount > 0",
+            [*dates_q, *clean],
+        ).fetchall():
+            if r["trade_date"] == target_date and r["ts_code"] not in kpl_cur:
+                kpl_cur[r["ts_code"]] = {"bid_amount": float(r["auction_amount"]), "bid_pct_chg": r["auction_pct"], "_src": "limit_up"}
+            elif r["trade_date"] == prev_date and r["ts_code"] not in kpl_prev:
+                kpl_prev[r["ts_code"]] = float(r["auction_amount"])
+
+    now_dt = datetime.datetime.now()
+    hhmm_now = now_dt.strftime("%H:%M")
+    today_iso = now_dt.date().isoformat()
+    r_max_d = conn.execute("SELECT MAX(trade_date) FROM daily_bars").fetchone()
+    latest_db_date = str(r_max_d[0]) if (r_max_d and r_max_d[0]) else today_iso
+    is_preopen_live = bool(use_live and target_date == today_iso and "09:20" <= hhmm_now < "09:30")
+    allow_tencent_min = bool(use_live or target_date in (today_iso, latest_db_date))
+
+    # Optional live batch snapshot (exact auction during 09:20-09:29, plus open/pre_close anytime live)
+    live_q: Dict[str, Dict[str, Any]] = {}
+    if use_live and target_date == today_iso:
+        try:
+            snap = fetch_tencent_batch(clean)
+            live_q = {q["ts_code"]: q for q in (snap.get("quotes") or []) if q.get("ts_code")}
+        except Exception:
+            live_q = {}
+
+    now_ts = time.time()
+    out: Dict[str, Dict[str, Any]] = {}
+    need_min_fetch: List[str] = []
+
+    for tc in clean:
+        pb = prev_bars.get(tc) or {}
+        cb = cur_bars.get(tc) or {}
+        lq = live_q.get(tc) or {}
+
+        pre_close = float(lq.get("pre_close") or cb.get("pre_close") or pb.get("close") or 0.0)
+        open_price = float(lq.get("open") or cb.get("open") or 0.0)
+        if is_preopen_live and open_price <= 0 and float(lq.get("price") or 0.0) > 0:
+            open_price = float(lq["price"])
+        prev_day_amt_wan = round(float(pb.get("amount") or 0.0) / 1e4, 2) if pb.get("amount") else None
+
+        auc_amt_wan: Optional[float] = None
+        auc_src = ""
+        open_pct: Optional[float] = None
+
+        # Priority 1: Live 09:20-09:29 pre-open Tencent quote
+        if is_preopen_live and lq and float(lq.get("amount_wan") or 0.0) > 0:
+            auc_amt_wan = round(float(lq["amount_wan"]), 2)
+            auc_src = "tencent_live_0925"
+            if pre_close > 0 and open_price > 0:
+                open_pct = round((open_price / pre_close - 1.0) * 100.0, 2)
+        # Priority 2: DB kpl_auction_records / limit_up_records
+        elif tc in kpl_cur:
+            kc = kpl_cur[tc]
+            auc_amt_wan = round(float(kc["bid_amount"]), 2)
+            auc_src = kc.get("_src") or "kpl_auction"
+            if kc.get("bid_pct_chg") is not None:
+                open_pct = round(float(kc["bid_pct_chg"]), 2)
+        # Priority 3: Local 1-min CSV 09:30 bar
+        else:
+            loc = _load_local_1min_auction(tc, target_date)
+            if loc:
+                if open_price <= 0:
+                    open_price = loc[0]
+                auc_amt_wan = loc[2]
+                auc_src = "local_1min"
+            else:
+                cached = _LIVE_AUCTION_CACHE.get((tc, target_date))
+                if cached and (now_ts - cached[0]) < _LIVE_AUCTION_TTL_SEC:
+                    if open_price <= 0 and cached[1].get("open_price"):
+                        open_price = float(cached[1]["open_price"])
+                    auc_amt_wan = cached[1].get("auc_amt_wan")
+                    auc_src = "tencent_0930_cache"
+                elif allow_tencent_min and len(need_min_fetch) < max_live_minute_fetch:
+                    need_min_fetch.append(tc)
+
+        if open_pct is None and pre_close > 0 and open_price > 0:
+            open_pct = round((open_price / pre_close - 1.0) * 100.0, 2)
+
+        # Previous day's auction amount (for 竞价倍量)
+        prev_auc_wan: Optional[float] = kpl_prev.get(tc)
+        if prev_auc_wan is None and prev_date:
+            ploc = _load_local_1min_auction(tc, prev_date)
+            if ploc and ploc[2] > 0:
+                prev_auc_wan = ploc[2]
+
+        out[tc] = {
+            "open_price": round(open_price, 2) if open_price > 0 else None,
+            "pre_close": round(pre_close, 2) if pre_close > 0 else None,
+            "open_pct": open_pct,
+            "auc_amt_wan": auc_amt_wan,
+            "prev_day_amt_wan": prev_day_amt_wan,
+            "prev_auc_amt_wan": round(prev_auc_wan, 2) if prev_auc_wan else None,
+            "auc_ratio_pct": round((auc_amt_wan / prev_day_amt_wan) * 100.0, 2) if (auc_amt_wan is not None and prev_day_amt_wan and prev_day_amt_wan > 0) else None,
+            "auc_mult": round(auc_amt_wan / prev_auc_wan, 2) if (auc_amt_wan is not None and prev_auc_wan and prev_auc_wan > 0) else None,
+            "auc_source": auc_src,
+        }
+
+    # Priority 4: Concurrent Tencent 1-min 0930 bar fetch for remaining items
+    if need_min_fetch:
+        def _w(tc: str) -> Tuple[str, Optional[Tuple[float, float, float]]]:
+            return tc, _fetch_tencent_0930_auction(tc, target_date)
+
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for fut in as_completed([ex.submit(_w, tc) for tc in need_min_fetch]):
+                try:
+                    tc, res = fut.result()
+                    if not res:
+                        continue
+                    op, _vol, amt_w = res
+                    _LIVE_AUCTION_CACHE[(tc, target_date)] = (now_ts, {"open_price": op, "auc_amt_wan": amt_w})
+                    ent = out[tc]
+                    if not ent["open_price"] and op > 0:
+                        ent["open_price"] = round(op, 2)
+                    if ent["open_pct"] is None and ent["pre_close"] and ent["pre_close"] > 0 and op > 0:
+                        ent["open_pct"] = round((op / ent["pre_close"] - 1.0) * 100.0, 2)
+                    ent["auc_amt_wan"] = amt_w
+                    ent["auc_source"] = "tencent_0930"
+                    if ent["prev_day_amt_wan"] and ent["prev_day_amt_wan"] > 0:
+                        ent["auc_ratio_pct"] = round((amt_w / ent["prev_day_amt_wan"]) * 100.0, 2)
+                    if ent["prev_auc_amt_wan"] and ent["prev_auc_amt_wan"] > 0:
+                        ent["auc_mult"] = round(amt_w / ent["prev_auc_amt_wan"], 2)
+                except Exception:
+                    continue
+
+    return out
+
+
+def diagnose_call_auction_signal(
+    mode: str,
+    *,
+    open_pct: Optional[float],
+    auc_ratio_pct: Optional[float],
+    auc_mult: Optional[float] = None,
+    days_since_zt: Optional[int] = None,
+    prev_lb: int = 1,
+    is_yizi_prev: bool = False,
+    runup_60d: float = 0.0,
+) -> Dict[str, Any]:
+    """
+    P0-2 Quantitative 09:25 Call-Auction Diagnostic Engine (calibrated on 25,202 exact 2026 auction samples):
+      - `mode='holding'` / `'pullback'`: Special/Normal T+1, active holdings, SSP/SSN morning decision radar.
+      - `mode='prev_zt'`: D+1 limit-up continuation check stratified by board count, height, and yizi vs turnover.
+    """
+    if open_pct is None:
+        return {"auction_tag": "", "auction_level": "neutral", "auction_action": "等待09:25竞价数据"}
+
+    op = float(open_pct)
+    ar = float(auc_ratio_pct) if auc_ratio_pct is not None else None
+    am = float(auc_mult) if auc_mult is not None else None
+
+    if mode == "prev_zt":
+        if op >= 9.5:
+            return {"auction_tag": "🔒一字顶死", "auction_level": "ignite", "auction_action": "一字板开盘，买不进，作为板块情绪风向标"}
+        if ar is None:
+            return {"auction_tag": "竞价待量", "auction_level": "neutral", "auction_action": "暂无竞价量能数据"}
+        is_high = bool(runup_60d >= 60.0 or prev_lb >= 3)
+        if is_high:
+            if ar >= 5.0 and op >= -1.0:
+                return {"auction_tag": "👑高位承接转强", "auction_level": "ignite", "auction_action": f"高位/高标竞昨比{ar:.1f}%放量承接（实测封板率32%~38%、高走64%）"}
+            if ar < 2.0:
+                return {"auction_tag": "❄️高位缩量失血", "auction_level": "danger", "auction_action": f"高位竞昨比仅{ar:.1f}%缩量冷清（实测全天-1.46%、封板仅8%），忌接力"}
+            return {"auction_tag": "⚡高位换手观察", "auction_level": "neutral", "auction_action": f"高位竞昨比{ar:.1f}%，看09:30后能否快速承接转强"}
+        # Low/Mid 1~2B
+        danger_ar = 15.0 if is_yizi_prev else 10.0
+        if ar >= danger_ar:
+            return {"auction_tag": "💣天量兑现核雷", "auction_level": "danger", "auction_action": f"低中位换手首/二板竞昨比{ar:.1f}%爆天量（实测大面32%~43%、开→收-1.3%~-3.6%），严禁追高！"}
+        if 2.0 <= op < 5.0 and ar < (5.0 if is_yizi_prev else 3.0):
+            return {"auction_tag": "✨黄金锁仓接力", "auction_level": "ignite", "auction_action": f"中高开+{op:.1f}%配缩量{ar:.1f}%（实测高走率70.3%、开→收+1.88%、大面仅8.6%）"}
+        if 3.0 <= ar < 10.0 and op >= 0.0:
+            return {"auction_tag": "🔥温和放量冲板", "auction_level": "good", "auction_action": f"竞昨比{ar:.1f}%落入黄金甜点区（实测当日封板率23%~28%）"}
+        if op < -2.0:
+            return {"auction_tag": "⚠️低开分歧", "auction_level": "warn", "auction_action": f"涨停次日低开{op:.1f}%，封板率不足5%，宜逢反抽处理"}
+        return {"auction_tag": "👀平开常态", "auction_level": "neutral", "auction_action": f"竞昨比{ar:.1f}%，按开盘5分钟强弱定去留"}
+
+    # Holding / Pullback (Special/Normal T+1, active holdings, SSP/SSN)
+    # 0. One-word limit-up opening (>=9.5%) -> extreme strength, never a "high-open dump" warning
+    if op >= 9.5:
+        if mode == "holding":
+            return {
+                "auction_tag": "🚀一字涨停锁仓",
+                "auction_level": "good",
+                "auction_action": f"一字涨停开盘(+{op:.1f}%)，盯紧封单留存，不破板锁仓格局",
+            }
+        return {
+            "auction_tag": "🚀一字顶板反包",
+            "auction_level": "good",
+            "auction_action": f"一字涨停直接反包(+{op:.1f}%)，买不进但可作板块强弱风向标，忌盲目排烂板",
+        }
+
+    # Respect exact auc_mult when available; fall back to auc_ratio_pct when missing or extreme (>=3%)
+    is_vol_up = bool(
+        (am is not None and am >= 1.2)
+        or (am is None and ar is not None and ar >= 2.0)
+        or (ar is not None and ar >= 3.0)
+    )
+    is_heavy_vol = bool(
+        (am is not None and am >= 2.0)
+        or (am is None and ar is not None and ar >= 2.5)
+        or (ar is not None and ar >= 4.0)
+    )
+
+    # 1. Strong gap-up (4%~9.4%) + heavy volume -> classic take-profit trap (35.3% intraday drop)
+    if op >= 4.0 and (is_vol_up or is_heavy_vol):
+        return {
+            "auction_tag": "💰高开爆量兑现",
+            "auction_level": "warn",
+            "auction_action": f"强高开+{op:.1f}%伴放量（实测开→收-2.27%、日内大面35.3%），非开盘秒板建议5分钟内落袋！",
+        }
+    # 2. Flat/mild-high + volume surge -> #1 hidden distribution trap (26.3% intraday big loss!)
+    if 0.0 <= op < 1.5 and is_vol_up:
+        return {
+            "auction_tag": "🚨滞涨出货警报",
+            "auction_level": "danger",
+            "auction_action": f"平微高+{op:.1f}%却放量滞涨（实测开→收-1.26%、日内大面26.3%），开盘10分钟冲不起果断走！",
+        }
+    # 3. D+2..5 pullback ignition! (17%~29% limit-up rate)
+    if days_since_zt is not None and 2 <= days_since_zt <= 5 and 0.5 <= op < 5.0 and ar is not None and ar >= 3.0:
+        return {
+            "auction_tag": "🔥反包点火",
+            "auction_level": "ignite",
+            "auction_action": f"D+{days_since_zt}缩量窗高开+{op:.1f}%+竞昨比{ar:.1f}%（实测当日封板率17%~29%！盯承接博板，次日兑现）",
+        }
+    # 4. Late D+6..10 sudden auction spike -> trap
+    if days_since_zt is not None and days_since_zt >= 6 and ar is not None and ar >= 3.0:
+        return {
+            "auction_tag": "⚠️后期爆量慎追",
+            "auction_level": "warn",
+            "auction_action": f"距涨停已D+{days_since_zt}后突发竞价爆量({ar:.1f}%)，防老套牢盘拉高出货",
+        }
+    # 5. Mid gap-up + significant volume -> watch for board / protect profit
+    if 1.5 <= op < 4.0 and ar is not None and ar >= 2.0:
+        return {
+            "auction_tag": "⚡抢筹点火博板",
+            "auction_level": "ignite",
+            "auction_action": f"中高开+{op:.1f}%配显著放量(竞昨{ar:.1f}%，实测封板率15%)，10分钟稳站均价线可博板",
+        }
+    # 6. Counter-intuitive lifesaver: Gap-down + volume flush -> 70.7% intraday rebound!
+    if op < -1.5 and is_vol_up:
+        return {
+            "auction_tag": "🛡️恐慌出清别地板割",
+            "auction_level": "good",
+            "auction_action": f"低开{op:.1f}%带量出清（实测70.7%日内高走、开→收+0.91%、再杀大面仅7.3%），勿割在09:30，等早盘反抽减亏！",
+        }
+    # 7. Gap-down + low volume -> weak drift
+    if op < -1.5:
+        return {
+            "auction_tag": "⚠️低开缩量防阴跌",
+            "auction_level": "warn",
+            "auction_action": f"低开{op:.1f}%缩量（日内大面19.7%），反抽无力或破前低严格止损",
+        }
+    # 8. Healthy mild/mid/strong high-open with light volume
+    if 0.0 <= op < 1.5:
+        return {
+            "auction_tag": "✅缩量稳开看冲高",
+            "auction_level": "good",
+            "auction_action": f"平微高+{op:.1f}%缩量锁筹，不急着竞价卖，等早盘冲高（均高+2.75%）结合VWAP兑现",
+        }
+    if 1.5 <= op < 4.0:
+        return {
+            "auction_tag": "✨温和中高开",
+            "auction_level": "good",
+            "auction_action": f"中高开+{op:.1f}%（隔夜已赚+1.3%~+1.6%），15分钟稳站均价线可格局，滞涨即保利润",
+        }
+    if op >= 4.0:
+        return {
+            "auction_tag": "✨缩量高开看承接",
+            "auction_level": "good",
+            "auction_action": f"强高开+{op:.1f}%且未放巨量，盯09:35是否稳站均价线，冲高滞涨保利润",
+        }
+    return {
+        "auction_tag": "👀微低开观察",
+        "auction_level": "neutral",
+        "auction_action": f"微低开{op:.1f}%，观察09:30~09:40能否快速翻红站上均价线",
+    }
 
 
 def resolve_pit_circ_mv_map(

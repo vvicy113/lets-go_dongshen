@@ -115,7 +115,8 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
   const [hideRef20cm, setHideRef20cm] = useState(false);
   const [selectedIndustry, setSelectedIndustry] = useState<string>('');
   const [hideHighWave, setHideHighWave] = useState(false);
-  const [sspFilter, setSspFilter] = useState<'all' | 'surge' | 'breakout' | 'expiring'>('all');
+  const [onlyBurst, setOnlyBurst] = useState(false);
+  const [sspFilter, setSspFilter] = useState<'all' | 'ignite' | 'surge' | 'breakout' | 'expiring'>('all');
   const [searchKw, setSearchKw] = useState('');
   const [showDetached, setShowDetached] = useState(true);
 
@@ -291,6 +292,7 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
     if (hideRef20cm) list = list.filter((x) => !x.ref_only && x.board_type === 'main');
     if (selectedIndustry) list = list.filter((x) => x.industry === selectedIndustry);
     if (hideHighWave) list = list.filter((x) => !x.high_risk_pos && (x.wave_num ?? 1) < 3 && (x.runup_60d ?? 0) < 100);
+    if (onlyBurst) list = list.filter((x) => Boolean(x.burst_tag));
 
     const kw = searchKw.trim().toLowerCase();
     if (kw) {
@@ -303,11 +305,12 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
       );
     }
     return list;
-  }, [state?.special_items, specialFilter, sourceFilter, hideRef20cm, selectedIndustry, hideHighWave, searchKw]);
+  }, [state?.special_items, specialFilter, sourceFilter, hideRef20cm, selectedIndustry, hideHighWave, onlyBurst, searchKw]);
 
   const filteredSsp = useMemo(() => {
     let list = [...(state?.ssp_items || [])];
-    if (sspFilter === 'surge') list = list.filter((x) => x.is_live_surge);
+    if (sspFilter === 'ignite') list = list.filter((x) => x.auction_level === 'ignite');
+    else if (sspFilter === 'surge') list = list.filter((x) => x.is_live_surge);
     else if (sspFilter === 'breakout') list = list.filter((x) => x.status === 'breakout');
     else if (sspFilter === 'expiring') list = list.filter((x) => x.days_remaining <= 3);
 
@@ -1059,6 +1062,17 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
                           >
                             🛡️ 屏蔽三波+/翻倍
                           </button>
+                          <button
+                            onClick={() => setOnlyBurst((v) => !v)}
+                            title="只看具备2026实证高涨停/二波基因标的（S级2~4板连板星 / 强封主线<80亿 / 3~4板龙回头），不影响V3.4稳健评分"
+                            className={`px-2 py-0.5 rounded-md border transition ${
+                              onlyBurst
+                                ? 'bg-fuchsia-500/25 text-fuchsia-100 border-fuchsia-400/60 font-semibold'
+                                : 'bg-terminal-bg/60 text-fuchsia-300/90 border-fuchsia-500/35 hover:bg-fuchsia-500/15'
+                            }`}
+                          >
+                            🔥 二波/博板 ({state?.summary.burst_count ?? 0})
+                          </button>
                         </div>
                         <span className="text-[11px] font-mono text-slate-400">
                           键盘 ↑/↓ 快速切图 · 命中 {filteredSpecial.length} 只
@@ -1225,7 +1239,21 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
                                       {item.stale_tag}
                                     </span>
                                   )}
-                                  {item.is_dragon_pullback && (
+                                  {item.burst_tag && (
+                                    <span
+                                      title={item.burst_tip || '2026实证高涨停/二波基因'}
+                                      className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${
+                                        item.burst_level === 'elite'
+                                          ? 'bg-gradient-to-r from-fuchsia-500/30 to-rose-500/30 text-fuchsia-100 border-fuchsia-400/60'
+                                          : item.burst_level === 'high'
+                                          ? 'bg-rose-500/22 text-rose-200 border-rose-400/50'
+                                          : 'bg-purple-500/20 text-purple-200 border-purple-400/45'
+                                      }`}
+                                    >
+                                      {item.burst_tag}
+                                    </span>
+                                  )}
+                                  {item.is_dragon_pullback && !item.burst_tag && (
                                     <span className="text-[10px] px-1.5 py-0.5 rounded border bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-500/45 font-semibold">
                                       🐉龙回头
                                     </span>
@@ -1450,6 +1478,7 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
                         {(
                           [
                             ['all', `全部追踪 (${state?.ssp_items.length ?? 0})`],
+                            ['ignite', `🔥 09:25竞价点火 (${state?.summary.ssp_auction_ignite_count ?? 0})`],
                             ['surge', `🚀 今日放量变盘 (${state?.summary.ssp_surge_count ?? 0})`],
                             ['breakout', `🎉 已涨停爆发 (${state?.summary.ssp_breakout_count ?? 0})`],
                             ['expiring', '即将超10日到期 (≤3天)'],
@@ -1523,6 +1552,33 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
                                   {item.hit_count >= 2 && (
                                     <span className="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-200 border border-purple-500/40 font-mono">
                                       连续{item.hit_count}星
+                                    </span>
+                                  )}
+                                  {item.auction_tag && (
+                                    <span
+                                      title={`${item.auction_action || ''}（开盘${item.auction_open_pct != null ? fmtPct(item.auction_open_pct) : '--'} · 竞昨比${item.auction_ratio_pct != null ? item.auction_ratio_pct.toFixed(2) + '%' : '--'}${item.auction_mult != null ? ` · 竞价${item.auction_mult.toFixed(1)}x` : ''}）`}
+                                      className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${
+                                        item.auction_level === 'ignite'
+                                          ? 'bg-gradient-to-r from-red-500/30 to-amber-500/30 text-amber-100 border-amber-400/60'
+                                          : item.auction_level === 'danger'
+                                          ? 'bg-rose-500/25 text-rose-200 border-rose-400/60'
+                                          : item.auction_level === 'warn'
+                                          ? 'bg-amber-500/18 text-amber-200 border-amber-500/45'
+                                          : item.auction_level === 'good'
+                                          ? 'bg-emerald-500/18 text-emerald-200 border-emerald-500/40'
+                                          : 'bg-slate-800/80 text-slate-300 border-slate-600/70'
+                                      }`}
+                                    >
+                                      {item.auction_tag}
+                                      {item.auction_ratio_pct != null ? ` ${item.auction_ratio_pct.toFixed(1)}%` : ''}
+                                    </span>
+                                  )}
+                                  {item.burst_tag && (
+                                    <span
+                                      title={item.burst_tip || '2026实证高涨停/二波基因'}
+                                      className="text-[10px] px-1.5 py-0.5 rounded border bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-400/45 font-semibold"
+                                    >
+                                      {item.burst_tag}
                                     </span>
                                   )}
                                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-terminal-bg text-slate-300 border border-terminal-border font-mono">

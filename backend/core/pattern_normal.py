@@ -30,10 +30,13 @@ from backend.core.pattern_special import (
 )
 from backend.core.pattern_v32 import (
     build_trigger_candidate_pool,
+    compute_burst_tag_v34,
     compute_intraday_micro_batch,
     compute_price_cap_v34,
     compute_wave_position_batch,
     detect_sector_ignition_signals,
+    diagnose_call_auction_signal,
+    fetch_call_auction_batch,
     resolve_pit_circ_mv_map,
 )
 from backend.core.stock_utils import extract_reason_themes
@@ -593,6 +596,21 @@ def evaluate_normal_candidate(
         if (score >= 72.0 and board_type == "main" and not ref_only and not s_blocked_v34)
         else ("A" if score >= 56.0 else "B")
     )
+    burst = compute_burst_tag_v34(
+        "normal",
+        board_type=board_type,
+        ref_only=ref_only,
+        pattern_grade=grade,
+        trigger_type=trigger_type,
+        max_lb=max_lb,
+        circ_mv=circ_mv,
+        zt_quality_tag=zt_qtag,
+        theme_resonance=theme_hit,
+        wave_tag=wave_tag,
+        runup_60d=runup_60d,
+        regime=str((market_regime or {}).get("regime") or ""),
+        subtype_code=primary_sub,
+    )
 
     sparkline = []
     for idx_s, b in enumerate(seq):
@@ -691,6 +709,9 @@ def evaluate_normal_candidate(
         "is_repeat_signal": is_repeat_signal,
         "stale_tag": stale_tag,
         "s_blocked_v34": s_blocked_v34,
+        "burst_tag": burst["burst_tag"],
+        "burst_level": burst["burst_level"],
+        "burst_tip": burst["burst_tip"],
         "micro_tag": "",
         "micro_level": "neutral",
         "top10_vol_bias": None,
@@ -930,6 +951,9 @@ def _build_normal_meta(m: Dict[str, Any]) -> Dict[str, Any]:
         "price_cap_block_s": m.get("price_cap_block_s", False),
         "is_repeat_signal": m.get("is_repeat_signal", False),
         "stale_tag": m.get("stale_tag", ""),
+        "burst_tag": m.get("burst_tag", ""),
+        "burst_level": m.get("burst_level", ""),
+        "burst_tip": m.get("burst_tip", ""),
         "micro_tag": m.get("micro_tag"),
         "micro_level": m.get("micro_level"),
         "top10_vol_bias": m.get("top10_vol_bias"),
@@ -1597,7 +1621,7 @@ def get_normal_dashboard_state(
             ).fetchall()
             if not cur_rows:
                 need_scan = True
-            elif not any('"price_cap_tag"' in (r["meta_json"] or "") for r in cur_rows):
+            elif not any('"burst_tag"' in (r["meta_json"] or "") for r in cur_rows):
                 need_scan = True
         if need_scan:
             bar_cnt = conn.execute("SELECT COUNT(*) FROM daily_bars WHERE trade_date=?", (target_date,)).fetchone()[0]
@@ -1734,16 +1758,43 @@ def get_normal_dashboard_state(
                 "is_live_surge": is_live_surge,
                 "is_live_zt": bool(lq and lq.get("is_limit_up")),
                 "gain_since_trigger": gain_since,
+                **meta,
                 "days_since_zt": days_since_zt,
                 "days_remaining": days_remaining,
                 "days_tracked": days_tracked,
-                **meta,
             }
         )
 
+    # Hydrate 09:25 call-auction diagnostics on active SSN items
+    if ssn_items:
+        auc_map = fetch_call_auction_batch(
+            conn,
+            [x["ts_code"] for x in ssn_items],
+            target_date=win["active_date"],
+            use_live=bool(win.get("is_live_session") or win.get("market_phase") in ("auction", "pre_open")),
+        )
+        for it in ssn_items:
+            ai = auc_map.get(it["ts_code"])
+            if not ai:
+                continue
+            diag = diagnose_call_auction_signal(
+                "pullback",
+                open_pct=ai.get("open_pct"),
+                auc_ratio_pct=ai.get("auc_ratio_pct"),
+                auc_mult=ai.get("auc_mult"),
+                days_since_zt=int(it.get("days_since_zt") or 0),
+            )
+            it["auction_open_pct"] = ai.get("open_pct")
+            it["auction_amt_wan"] = ai.get("auc_amt_wan")
+            it["auction_ratio_pct"] = ai.get("auc_ratio_pct")
+            it["auction_mult"] = ai.get("auc_mult")
+            it["auction_tag"] = diag["auction_tag"]
+            it["auction_level"] = diag["auction_level"]
+            it["auction_action"] = diag["auction_action"]
+
     ssn_items.sort(
         key=lambda x: (
-            0 if x["is_live_surge"] else (1 if x["status"] == "breakout" else 2),
+            0 if x["is_live_surge"] else (1 if x.get("auction_level") == "ignite" else (2 if x["status"] == "breakout" else 3)),
             -(x["current_pct_chg"] if x["current_pct_chg"] is not None else -99.0),
             -(int(x["latest_normal_date"].replace("-", "")) if x["latest_normal_date"] else 0),
         )
@@ -1791,6 +1842,7 @@ def get_normal_dashboard_state(
             "normal_count": len(normal_items),
             "normal_s_grade": sum(1 for x in normal_items if x.get("pattern_grade") == "S"),
             "normal_sa_grade": sum(1 for x in normal_items if x.get("pattern_grade") in ("S", "A")),
+            "burst_count": sum(1 for x in normal_items if x.get("burst_tag")),
             "zt_count": sum(1 for x in normal_items if x.get("trigger_type", "zt") == "zt"),
             "surge_count": sum(1 for x in normal_items if x.get("trigger_type") == "surge"),
             "broken_count": sum(1 for x in normal_items if x.get("trigger_type") == "broken"),
@@ -1798,6 +1850,7 @@ def get_normal_dashboard_state(
             "detached_count": len(detached_items),
             "ssn_count": len(ssn_items),
             "ssn_surge_count": sum(1 for x in ssn_items if x["is_live_surge"]),
+            "ssn_auction_ignite_count": sum(1 for x in ssn_items if x.get("auction_level") == "ignite"),
             "ssn_breakout_count": sum(1 for x in ssn_items if x["status"] == "breakout"),
             "subtype_counts": subtype_counts,
         },

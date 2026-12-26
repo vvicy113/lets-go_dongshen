@@ -9,6 +9,7 @@ from backend.core.ai_hub import (
     get_concept_5d_evolution,
     get_market_pulse_bundle,
     get_sector_anatomy,
+    run_0925_auction_checkup,
     run_batch_stock_checkup,
 )
 from backend.db.sqlite import db_session
@@ -72,3 +73,22 @@ def api_ai_hub_stock_checkup(payload: StockCheckupPayload):
     """One-call 360-degree checkup for 1..20 stocks (codes or Chinese names)."""
     with db_session() as conn:
         return run_batch_stock_checkup(conn, codes_or_names=payload.stocks, trade_date=payload.trade_date, live=payload.live)
+
+
+@router.get("/auction-checkup")
+def api_ai_hub_auction_checkup(
+    trade_date: Optional[str] = Query(None, description="可选交易日 YYYY-MM-DD"),
+    live: Optional[bool] = Query(None),
+    stocks: Optional[str] = Query(None, description="可选额外逗号分隔代码/中文名，如 中国软件,002152"),
+    include_prev_zt: bool = Query(True, description="是否同时扫描昨日10cm≥30亿涨停次日竞价"),
+):
+    """09:25 Call-Auction Combat Checkup: active holdings hold/sell, SSP/SSN ignition alerts, and D+1 ZT radar."""
+    extra = [s.strip() for s in (stocks or "").split(",") if s.strip()] if stocks else None
+    with db_session() as conn:
+        return run_0925_auction_checkup(
+            conn,
+            trade_date=trade_date,
+            live=live,
+            extra_stocks=extra,
+            include_prev_zt=include_prev_zt,
+        )

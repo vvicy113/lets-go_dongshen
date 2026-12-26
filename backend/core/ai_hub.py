@@ -45,6 +45,8 @@ from backend.core.pattern_v32 import (
     compute_intraday_micro_batch,
     compute_wave_position_batch,
     detect_sector_ignition_signals,
+    diagnose_call_auction_signal,
+    fetch_call_auction_batch,
 )
 from backend.core.regime_engine import get_market_regime_state
 
@@ -1182,12 +1184,29 @@ def get_market_pulse_bundle(
                     "trigger_label": m.get("trigger_label", "涨停"),
                     "doji_shape": m["doji_shape"],
                     "shrink_pct": m["shrink_pct"],
+                    "price_cap_tag": m.get("price_cap_tag", ""),
+                    "burst_tag": m.get("burst_tag", ""),
                     "wave_tag": m.get("wave_tag", ""),
                     "micro_tag": m.get("micro_tag", ""),
                 }
                 for m in (sp.get("matches") or [])
                 if m.get("pattern_grade") == "S"
             ][:10],
+            "special_burst_picks": [
+                {
+                    "ts_code": m["ts_code"],
+                    "name": m["name"],
+                    "industry": m["industry"],
+                    "grade": m["pattern_grade"],
+                    "score": m["pattern_score"],
+                    "burst_tag": m.get("burst_tag", ""),
+                    "max_lb_10d": m.get("max_lb_10d", 1),
+                    "circ_mv": m.get("circ_mv"),
+                    "zt_quality_tag": m.get("zt_quality_tag", ""),
+                }
+                for m in (sp.get("matches") or [])
+                if m.get("burst_tag")
+            ][:8],
             "special_surge9_top": [
                 {
                     "ts_code": m["ts_code"],
@@ -1214,12 +1233,30 @@ def get_market_pulse_bundle(
                     "trigger_type": m.get("trigger_type", "zt"),
                     "trigger_label": m.get("trigger_label", "涨停"),
                     "shrink_pct": m["shrink_pct"],
+                    "price_cap_tag": m.get("price_cap_tag", ""),
+                    "burst_tag": m.get("burst_tag", ""),
                     "wave_tag": m.get("wave_tag", ""),
                     "micro_tag": m.get("micro_tag", ""),
                 }
                 for m in (nm.get("matches") or [])
                 if m.get("pattern_grade") == "S"
             ][:10],
+            "normal_burst_picks": [
+                {
+                    "ts_code": m["ts_code"],
+                    "name": m["name"],
+                    "industry": m["industry"],
+                    "grade": m["pattern_grade"],
+                    "score": m["pattern_score"],
+                    "subtype": m["subtype_code"],
+                    "burst_tag": m.get("burst_tag", ""),
+                    "max_lb_window": m.get("max_lb_window", 1),
+                    "circ_mv": m.get("circ_mv"),
+                    "wave_tag": m.get("wave_tag", ""),
+                }
+                for m in (nm.get("matches") or [])
+                if m.get("burst_tag")
+            ][:8],
             "normal_surge9_top": [
                 {
                     "ts_code": m["ts_code"],
@@ -1464,9 +1501,10 @@ def run_batch_stock_checkup(
                 }
             )
 
-    # Wave stage + 1-min microstructure
+    # Wave stage + 1-min microstructure + 09:25 call auction
     wave_map = compute_wave_position_batch(conn, codes, td, live_quote_map=q_map if use_live else None)
     micro_map = compute_intraday_micro_batch(codes, target_date=td, use_live=use_live)
+    auction_map = fetch_call_auction_batch(conn, codes, target_date=td, use_live=use_live)
 
     items: List[Dict[str, Any]] = []
     for tc in codes:
@@ -1519,6 +1557,15 @@ def run_batch_stock_checkup(
                     "ma10": ma10,
                     "wave": wave_map.get(tc) or {},
                     "micro": micro_map.get(tc) or {},
+                    "call_auction": {
+                        **(auction_map.get(tc) or {}),
+                        **diagnose_call_auction_signal(
+                            "holding",
+                            open_pct=(auction_map.get(tc) or {}).get("open_pct"),
+                            auc_ratio_pct=(auction_map.get(tc) or {}).get("auc_ratio_pct"),
+                            auc_mult=(auction_map.get(tc) or {}).get("auc_mult"),
+                        ),
+                    },
                 },
                 "recent_bars_6d": [
                     {
@@ -1544,5 +1591,283 @@ def run_batch_stock_checkup(
         "is_live": use_live,
         "count": len(items),
         "items": items,
+        "elapsed_ms": round((time.time() - t0) * 1000, 1),
+    }
+
+
+def run_0925_auction_checkup(
+    conn: sqlite3.Connection,
+    trade_date: Optional[str] = None,
+    live: Optional[bool] = None,
+    extra_stocks: Optional[List[str]] = None,
+    include_prev_zt: bool = True,
+) -> Dict[str, Any]:
+    """
+    P0-2 Unified 09:25 Call-Auction Combat Radar (`/api/ai-hub/auction-checkup`):
+      1. `holdings`: Active positions (`active_positions`) hold-vs-sell decision matrix
+         (detects 🚨滞涨出货 / 💰高开爆量兑现 / 🛡️恐慌出清别地板割 / ✅缩量稳开看冲高)
+      2. `pullback_ignition`: Active SSP & SSN pullback pools morning ignition & trap monitor
+         (detects 🔥反包点火 on D+2~5, ⚡抢筹博板, 🚨滞涨出货, ⚠️后期爆量)
+      3. `prev_zt_radar`: Yesterday's 10cm >=30亿 limit-up stocks D+1 continuation auction check
+         stratified by board count (1B/2B/3B+), 60d height (<60% vs >=60%), and yizi vs turnover.
+    """
+    t0 = time.time()
+    td, auto_live = _resolve_target_date(conn, trade_date)
+    use_live = auto_live if live is None else bool(live)
+
+    # Previous trading date strictly < td
+    cal2 = _get_trading_dates_up_to(conn, td, limit=2)
+    prev_td = cal2[-2] if (len(cal2) >= 2 and cal2[-1] == td) else (cal2[-1] if cal2 and cal2[-1] < td else "")
+
+    # 1. Active holdings
+    holdings_raw = [
+        dict(r)
+        for r in conn.execute(
+            "SELECT ts_code, name, cost_price, position_pct, shares, buy_date, thesis FROM active_positions WHERE status='holding'"
+        ).fetchall()
+    ]
+
+    # 2. Active SSP & SSN pools (10cm main non-ST)
+    pool_raw = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT pool_type, ts_code, name, industry, board_type, latest_special_date, last_zt_date,
+                   trigger_close, pattern_grade, pattern_score, status, meta_json
+            FROM special_pool_entries
+            WHERE pool_type IN ('ssp', 'ssn') AND status IN ('active', 'breakout')
+              AND board_type = 'main'
+            ORDER BY pattern_score DESC
+            """
+        ).fetchall()
+    ]
+
+    # 3. Extra user-specified stocks
+    extra_codes = _resolve_stock_inputs(conn, extra_stocks or []) if extra_stocks else []
+
+    # 4. Yesterday's 10cm >=30亿 ZT stocks (top 30 by lianban & seal)
+    prev_zt_raw: List[Dict[str, Any]] = []
+    if include_prev_zt and prev_td:
+        prev_zt_raw = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT r.ts_code, COALESCE(NULLIF(r.name, ''), sb.name, r.ts_code) AS name,
+                       COALESCE(NULLIF(r.industry, ''), sb.industry, '') AS industry,
+                       r.lianban_days, r.seal_style, r.open_times, r.seal_amount,
+                       COALESCE(r.circ_mv, sb.circ_mv) AS circ_mv
+                FROM limit_up_records r
+                LEFT JOIN stock_basic sb ON r.ts_code = sb.ts_code
+                WHERE r.trade_date = ? AND r.is_st = 0
+                  AND COALESCE(NULLIF(r.board_type, ''), sb.board, 'main') = 'main'
+                  AND COALESCE(r.circ_mv, sb.circ_mv, 0) >= 30.0
+                ORDER BY r.lianban_days DESC, COALESCE(r.seal_amount, 0) DESC
+                LIMIT 30
+                """,
+                (prev_td,),
+            ).fetchall()
+        ]
+
+    # Collect unique codes for ONE batch auction fetch & wave lookup
+    all_codes = list(
+        dict.fromkeys(
+            [h["ts_code"] for h in holdings_raw]
+            + [p["ts_code"] for p in pool_raw]
+            + extra_codes
+            + [z["ts_code"] for z in prev_zt_raw]
+        )
+    )
+    auc_map = fetch_call_auction_batch(conn, all_codes, target_date=td, use_live=use_live, max_live_minute_fetch=48)
+    wave_map = compute_wave_position_batch(conn, all_codes, prev_td or td) if all_codes else {}
+
+    # Also resolve names/industries for extra codes
+    sb_lookup: Dict[str, Dict[str, Any]] = {}
+    if all_codes:
+        c_ph = ",".join("?" for _ in all_codes)
+        for r in conn.execute(
+            f"SELECT ts_code, name, industry, circ_mv FROM stock_basic WHERE ts_code IN ({c_ph})",
+            all_codes,
+        ).fetchall():
+            sb_lookup[r["ts_code"]] = dict(r)
+
+    # Helper for days since last ZT strictly < td
+    def _days_since(zt_d: str) -> Optional[int]:
+        if not zt_d or zt_d >= td:
+            return None
+        r = conn.execute(
+            "SELECT COUNT(*) FROM trade_calendar WHERE is_open = 1 AND cal_date > ? AND cal_date <= ?",
+            (zt_d, td),
+        ).fetchone()
+        return int(r[0]) if r else None
+
+    # Build Group 1: Holdings
+    holdings_out: List[Dict[str, Any]] = []
+    for h in holdings_raw:
+        tc = h["ts_code"]
+        ai = auc_map.get(tc) or {}
+        diag = diagnose_call_auction_signal(
+            "holding",
+            open_pct=ai.get("open_pct"),
+            auc_ratio_pct=ai.get("auc_ratio_pct"),
+            auc_mult=ai.get("auc_mult"),
+        )
+        cost = float(h.get("cost_price") or 0.0)
+        op = ai.get("open_price")
+        open_pnl = round((op / cost - 1.0) * 100.0, 2) if (cost > 0 and op) else None
+        holdings_out.append(
+            {
+                "ts_code": tc,
+                "name": h.get("name") or (sb_lookup.get(tc) or {}).get("name") or tc,
+                "industry": (sb_lookup.get(tc) or {}).get("industry") or "",
+                "cost_price": cost,
+                "buy_date": h.get("buy_date") or "",
+                "open_price": op,
+                "open_pct": ai.get("open_pct"),
+                "open_pnl_pct": open_pnl,
+                "auc_amt_wan": ai.get("auc_amt_wan"),
+                "prev_day_amt_wan": ai.get("prev_day_amt_wan"),
+                "auc_ratio_pct": ai.get("auc_ratio_pct"),
+                "auc_mult": ai.get("auc_mult"),
+                "auc_source": ai.get("auc_source") or "",
+                **diag,
+            }
+        )
+
+    # Build Group 2: Pullback Ignition (SSP + SSN + extra)
+    pullback_seen = set()
+    pullback_out: List[Dict[str, Any]] = []
+    for p in pool_raw:
+        tc = p["ts_code"]
+        if tc in pullback_seen:
+            continue
+        pullback_seen.add(tc)
+        meta = {}
+        try:
+            meta = json.loads(p.get("meta_json") or "{}")
+        except Exception:
+            pass
+        mv = float(meta.get("circ_mv") or (sb_lookup.get(tc) or {}).get("circ_mv") or 0.0)
+        if 0 < mv < 30.0:
+            continue
+        ai = auc_map.get(tc) or {}
+        dsz = _days_since(p.get("last_zt_date") or "")
+        diag = diagnose_call_auction_signal(
+            "pullback",
+            open_pct=ai.get("open_pct"),
+            auc_ratio_pct=ai.get("auc_ratio_pct"),
+            auc_mult=ai.get("auc_mult"),
+            days_since_zt=dsz,
+        )
+        pullback_out.append(
+            {
+                "pool": p["pool_type"].upper(),
+                "ts_code": tc,
+                "name": p["name"],
+                "industry": p["industry"],
+                "circ_mv": round(mv, 1) if mv else None,
+                "pattern_grade": p["pattern_grade"],
+                "pattern_score": p["pattern_score"],
+                "days_since_zt": dsz,
+                "burst_tag": meta.get("burst_tag") or "",
+                "open_price": ai.get("open_price"),
+                "open_pct": ai.get("open_pct"),
+                "auc_amt_wan": ai.get("auc_amt_wan"),
+                "auc_ratio_pct": ai.get("auc_ratio_pct"),
+                "auc_mult": ai.get("auc_mult"),
+                "auc_source": ai.get("auc_source") or "",
+                **diag,
+            }
+        )
+
+    for tc in extra_codes:
+        if tc in pullback_seen:
+            continue
+        ai = auc_map.get(tc) or {}
+        diag = diagnose_call_auction_signal(
+            "holding",
+            open_pct=ai.get("open_pct"),
+            auc_ratio_pct=ai.get("auc_ratio_pct"),
+            auc_mult=ai.get("auc_mult"),
+        )
+        sb = sb_lookup.get(tc) or {}
+        pullback_out.append(
+            {
+                "pool": "WATCH",
+                "ts_code": tc,
+                "name": sb.get("name") or tc,
+                "industry": sb.get("industry") or "",
+                "circ_mv": round(float(sb["circ_mv"]), 1) if sb.get("circ_mv") else None,
+                "pattern_grade": "-",
+                "pattern_score": None,
+                "days_since_zt": None,
+                "burst_tag": "",
+                "open_price": ai.get("open_price"),
+                "open_pct": ai.get("open_pct"),
+                "auc_amt_wan": ai.get("auc_amt_wan"),
+                "auc_ratio_pct": ai.get("auc_ratio_pct"),
+                "auc_mult": ai.get("auc_mult"),
+                "auc_source": ai.get("auc_source") or "",
+                **diag,
+            }
+        )
+
+    lvl_ord = {"ignite": 0, "danger": 1, "warn": 2, "good": 3, "neutral": 4}
+    pullback_out.sort(key=lambda x: (lvl_ord.get(x["auction_level"], 9), -(x.get("auc_ratio_pct") or 0.0)))
+
+    # Build Group 3: Yesterday's 10cm >=30亿 ZT D+1 Auction Radar
+    prev_zt_out: List[Dict[str, Any]] = []
+    for z in prev_zt_raw:
+        tc = z["ts_code"]
+        ai = auc_map.get(tc) or {}
+        wi = wave_map.get(tc) or {}
+        runup60 = float(wi.get("runup_60d") or 0.0)
+        is_yizi = str(z.get("seal_style") or "") in ("yizi", "t_board")
+        diag = diagnose_call_auction_signal(
+            "prev_zt",
+            open_pct=ai.get("open_pct"),
+            auc_ratio_pct=ai.get("auc_ratio_pct"),
+            auc_mult=ai.get("auc_mult"),
+            prev_lb=int(z.get("lianban_days") or 1),
+            is_yizi_prev=is_yizi,
+            runup_60d=runup60,
+        )
+        prev_zt_out.append(
+            {
+                "ts_code": tc,
+                "name": z["name"],
+                "industry": z["industry"],
+                "prev_lb": int(z.get("lianban_days") or 1),
+                "is_yizi_prev": is_yizi,
+                "runup_60d": runup60,
+                "circ_mv": round(float(z["circ_mv"]), 1) if z.get("circ_mv") else None,
+                "open_price": ai.get("open_price"),
+                "open_pct": ai.get("open_pct"),
+                "auc_amt_wan": ai.get("auc_amt_wan"),
+                "auc_ratio_pct": ai.get("auc_ratio_pct"),
+                "auc_source": ai.get("auc_source") or "",
+                **diag,
+            }
+        )
+    prev_zt_out.sort(key=lambda x: (lvl_ord.get(x["auction_level"], 9), -x["prev_lb"], -(x.get("auc_ratio_pct") or 0.0)))
+
+    return {
+        "trade_date": td,
+        "prev_trade_date": prev_td,
+        "is_live": use_live,
+        "summary": {
+            "holdings_count": len(holdings_out),
+            "holdings_danger_count": sum(1 for x in holdings_out if x["auction_level"] == "danger"),
+            "pullback_total": len(pullback_out),
+            "pullback_ignite_count": sum(1 for x in pullback_out if x["auction_level"] == "ignite"),
+            "pullback_danger_count": sum(1 for x in pullback_out if x["auction_level"] == "danger"),
+            "prev_zt_checked": len(prev_zt_out),
+            "prev_zt_golden_count": sum(1 for x in prev_zt_out if x["auction_tag"] in ("✨黄金锁仓接力", "👑高位承接转强")),
+            "prev_zt_nuclear_count": sum(1 for x in prev_zt_out if x["auction_tag"] == "💣天量兑现核雷"),
+        },
+        "holdings": holdings_out,
+        "pullback_ignites": [x for x in pullback_out if x["auction_level"] == "ignite"][:12],
+        "pullback_alerts": [x for x in pullback_out if x["auction_level"] in ("danger", "warn")][:12],
+        "pullback_all": pullback_out[:30],
+        "prev_zt_radar": prev_zt_out[:25],
         "elapsed_ms": round((time.time() - t0) * 1000, 1),
     }

@@ -101,7 +101,8 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
   const [hideRef20cm, setHideRef20cm] = useState(false);
   const [selectedIndustry, setSelectedIndustry] = useState<string>('');
   const [hideHighWave, setHideHighWave] = useState(false);
-  const [ssnFilter, setSsnFilter] = useState<'all' | 'surge' | 'breakout' | 'expiring'>('all');
+  const [onlyBurst, setOnlyBurst] = useState(false);
+  const [ssnFilter, setSsnFilter] = useState<'all' | 'ignite' | 'surge' | 'breakout' | 'expiring'>('all');
   const [searchKw, setSearchKw] = useState('');
   const [showDetached, setShowDetached] = useState(true);
 
@@ -214,8 +215,13 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
 
   const filteredNormal = useMemo(() => {
     let list = [...(state?.normal_items || [])];
-    if (gradeFilter === 'SA') list = list.filter((x) => x.pattern_grade === 'S' || x.pattern_grade === 'A');
-    else if (gradeFilter === 'S') list = list.filter((x) => x.pattern_grade === 'S');
+    if (onlyBurst) {
+      list = list.filter((x) => Boolean(x.burst_tag));
+    } else if (gradeFilter === 'SA') {
+      list = list.filter((x) => x.pattern_grade === 'S' || x.pattern_grade === 'A');
+    } else if (gradeFilter === 'S') {
+      list = list.filter((x) => x.pattern_grade === 'S');
+    }
 
     if (subtypeFilter === 'strong_seal') {
       list = list.filter(
@@ -244,11 +250,12 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
       );
     }
     return list;
-  }, [state?.normal_items, gradeFilter, subtypeFilter, sourceFilter, hideRef20cm, selectedIndustry, hideHighWave, searchKw]);
+  }, [state?.normal_items, gradeFilter, subtypeFilter, sourceFilter, hideRef20cm, selectedIndustry, hideHighWave, onlyBurst, searchKw]);
 
   const filteredSsn = useMemo(() => {
     let list = [...(state?.ssn_items || [])];
-    if (ssnFilter === 'surge') list = list.filter((x) => x.is_live_surge);
+    if (ssnFilter === 'ignite') list = list.filter((x) => x.auction_level === 'ignite');
+    else if (ssnFilter === 'surge') list = list.filter((x) => x.is_live_surge);
     else if (ssnFilter === 'breakout') list = list.filter((x) => x.status === 'breakout');
     else if (ssnFilter === 'expiring') list = list.filter((x) => x.days_remaining <= 2);
 
@@ -888,6 +895,17 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                     >
                       🛡️ 屏蔽三波+/翻倍
                     </button>
+                    <button
+                      onClick={() => setOnlyBurst((v) => !v)}
+                      title="只看具备2026实证高涨停/二波基因标的（N1 2板首阴反包 / 1~2波60~99%趋势中段二波），不影响V3.4稳健评分"
+                      className={`px-2 py-0.5 rounded border transition ${
+                        onlyBurst
+                          ? 'bg-fuchsia-500/25 text-fuchsia-100 border-fuchsia-400/60 font-semibold'
+                          : 'bg-terminal-bg/60 text-fuchsia-300/90 border-fuchsia-500/35 hover:bg-fuchsia-500/15'
+                      }`}
+                    >
+                      🔥 二波/博板 ({state?.summary.burst_count ?? 0})
+                    </button>
                   </div>
 
                   {/* V3.3 Trigger Source Filter Row */}
@@ -1040,6 +1058,18 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                                     {item.price_cap_tag}
                                   </span>
                                 )}
+                              {item.burst_tag && (
+                                <span
+                                  title={item.burst_tip || '2026实证高涨停/二波基因'}
+                                  className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${
+                                    item.burst_level === 'elite'
+                                      ? 'bg-gradient-to-r from-fuchsia-500/30 to-rose-500/30 text-fuchsia-100 border-fuchsia-400/60'
+                                      : 'bg-purple-500/20 text-purple-200 border-purple-400/45'
+                                  }`}
+                                >
+                                  {item.burst_tag}
+                                </span>
+                              )}
                               {item.stale_tag && (
                                 <span
                                   title="连续两个交易日命中同一非涨停前驱锚点，V3.4滞留衰减扣分并锁S"
@@ -1252,6 +1282,7 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                     {(
                       [
                         ['all', `全部追踪 (${state?.ssn_items.length ?? 0})`],
+                        ['ignite', `🔥 09:25竞价点火 (${state?.summary.ssn_auction_ignite_count ?? 0})`],
                         ['surge', `🚀 今日放量变盘 (${state?.summary.ssn_surge_count ?? 0})`],
                         ['breakout', `🎉 已涨停反包 (${state?.summary.ssn_breakout_count ?? 0})`],
                         ['expiring', '即将到期 (≤2天)'],
@@ -1279,6 +1310,17 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                       }`}
                     >
                       🛡️ 屏蔽三波+/翻倍
+                    </button>
+                    <button
+                      onClick={() => setOnlyBurst((v) => !v)}
+                      title="只看具备2026实证高涨停/二波基因标的（N1 2板首阴反包 / 1~2波60~99%趋势中段二波），不影响V3.4稳健评分"
+                      className={`px-2 py-0.5 rounded border transition ${
+                        onlyBurst
+                          ? 'bg-fuchsia-500/25 text-fuchsia-100 border-fuchsia-400/60 font-semibold'
+                          : 'bg-terminal-bg/60 text-fuchsia-300/90 border-fuchsia-500/35 hover:bg-fuchsia-500/15'
+                      }`}
+                    >
+                      🔥 二波/博板 ({state?.summary.burst_count ?? 0})
                     </button>
                   </div>
                   <span className="text-[11px] font-mono text-slate-400">
@@ -1325,6 +1367,33 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                               {item.status === 'breakout' && !item.is_live_surge && (
                                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-500/45 font-semibold">
                                   🎉 已涨停兑现
+                                </span>
+                              )}
+                              {item.auction_tag && (
+                                <span
+                                  title={`${item.auction_action || ''}（开盘${item.auction_open_pct != null ? fmtPct(item.auction_open_pct) : '--'} · 竞昨比${item.auction_ratio_pct != null ? item.auction_ratio_pct.toFixed(2) + '%' : '--'}${item.auction_mult != null ? ` · 竞价${item.auction_mult.toFixed(1)}x` : ''}）`}
+                                  className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${
+                                    item.auction_level === 'ignite'
+                                      ? 'bg-gradient-to-r from-red-500/30 to-amber-500/30 text-amber-100 border-amber-400/60'
+                                      : item.auction_level === 'danger'
+                                      ? 'bg-rose-500/25 text-rose-200 border-rose-400/60'
+                                      : item.auction_level === 'warn'
+                                      ? 'bg-amber-500/18 text-amber-200 border-amber-500/45'
+                                      : item.auction_level === 'good'
+                                      ? 'bg-emerald-500/18 text-emerald-200 border-emerald-500/40'
+                                      : 'bg-slate-800/80 text-slate-300 border-slate-600/70'
+                                  }`}
+                                >
+                                  {item.auction_tag}
+                                  {item.auction_ratio_pct != null ? ` ${item.auction_ratio_pct.toFixed(1)}%` : ''}
+                                </span>
+                              )}
+                              {item.burst_tag && (
+                                <span
+                                  title={item.burst_tip || '2026实证高涨停/二波基因'}
+                                  className="text-[10px] px-1.5 py-0.5 rounded border bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-400/45 font-semibold"
+                                >
+                                  {item.burst_tag}
                                 </span>
                               )}
                               <span className="text-[10px] px-1.5 py-0.5 rounded bg-terminal-bg text-slate-300 border border-terminal-border font-mono">
