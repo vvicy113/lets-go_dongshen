@@ -1103,46 +1103,131 @@ def diagnose_call_auction_signal(
     prev_lb: int = 1,
     is_yizi_prev: bool = False,
     runup_60d: float = 0.0,
+    is_20cm: bool = False,
 ) -> Dict[str, Any]:
     """
-    P0-2 Quantitative 09:25 Call-Auction Diagnostic Engine (calibrated on 25,202 exact 2026 auction samples):
+    P0-2 / P1 Quantitative 09:25 Call-Auction Diagnostic Engine (calibrated on 25,202 exact 2026 auction samples):
       - `mode='holding'` / `'pullback'`: Special/Normal T+1, active holdings, SSP/SSN morning decision radar.
-      - `mode='prev_zt'`: D+1 limit-up continuation check stratified by board count, height, and yizi vs turnover.
+      - `mode='prev_zt'`: D+1 limit-up continuation check stratified by board count (1B/2B/3B+),
+                          60d height (<60% vs >=60%), and yizi/T-board vs turnover board.
     """
+    is_high_prev = bool(runup_60d >= 60.0 or prev_lb >= 3)
+    if mode == "prev_zt":
+        if is_high_prev:
+            rule_str = "高位/3板+反转 (≥5%强承接 / <2%失血)"
+        elif is_yizi_prev:
+            rule_str = "一字/T字×3 (甜点5~15% / 核雷≥15%)"
+        else:
+            rule_str = "低中位换手 (甜点3~10% / 核雷≥10%)"
+    else:
+        rule_str = ""
+
     if open_pct is None:
-        return {"auction_tag": "", "auction_level": "neutral", "auction_action": "等待09:25竞价数据"}
+        return {
+            "auction_tag": "",
+            "auction_level": "neutral",
+            "auction_action": "等待09:25竞价数据",
+            "threshold_rule": rule_str,
+        }
 
     op = float(open_pct)
     ar = float(auc_ratio_pct) if auc_ratio_pct is not None else None
     am = float(auc_mult) if auc_mult is not None else None
+    yizi_open_cut = 19.0 if is_20cm else 9.5
 
     if mode == "prev_zt":
-        if op >= 9.5:
-            return {"auction_tag": "🔒一字顶死", "auction_level": "ignite", "auction_action": "一字板开盘，买不进，作为板块情绪风向标"}
+        if op >= yizi_open_cut:
+            return {
+                "auction_tag": "🔒一字顶死",
+                "auction_level": "ignite",
+                "auction_action": f"一字涨停开盘(+{op:.1f}%)，买不进，作板块强弱风向标",
+                "threshold_rule": rule_str,
+            }
         if ar is None:
-            return {"auction_tag": "竞价待量", "auction_level": "neutral", "auction_action": "暂无竞价量能数据"}
-        is_high = bool(runup_60d >= 60.0 or prev_lb >= 3)
-        if is_high:
+            return {
+                "auction_tag": "竞价待量",
+                "auction_level": "neutral",
+                "auction_action": "暂无竞价量能数据",
+                "threshold_rule": rule_str,
+            }
+        if is_high_prev:
             if ar >= 5.0 and op >= -1.0:
-                return {"auction_tag": "👑高位承接转强", "auction_level": "ignite", "auction_action": f"高位/高标竞昨比{ar:.1f}%放量承接（实测封板率32%~38%、高走64%）"}
+                return {
+                    "auction_tag": "👑高位承接转强",
+                    "auction_level": "ignite",
+                    "auction_action": f"高位/高标竞昨比{ar:.1f}%放量承接（实测封板率32%~38%、高走64%）",
+                    "threshold_rule": rule_str,
+                }
             if ar < 2.0:
-                return {"auction_tag": "❄️高位缩量失血", "auction_level": "danger", "auction_action": f"高位竞昨比仅{ar:.1f}%缩量冷清（实测全天-1.46%、封板仅8%），忌接力"}
-            return {"auction_tag": "⚡高位换手观察", "auction_level": "neutral", "auction_action": f"高位竞昨比{ar:.1f}%，看09:30后能否快速承接转强"}
-        # Low/Mid 1~2B
+                return {
+                    "auction_tag": "❄️高位缩量失血",
+                    "auction_level": "danger",
+                    "auction_action": f"高位竞昨比仅{ar:.1f}%缩量冷清（实测全天-1.46%、封板仅8%），忌接力",
+                    "threshold_rule": rule_str,
+                }
+            if op < -3.0:
+                return {
+                    "auction_tag": "⚠️高位低开核杀",
+                    "auction_level": "danger",
+                    "auction_action": f"高位/高标大幅低开{op:.1f}%，谨防核按钮A杀",
+                    "threshold_rule": rule_str,
+                }
+            return {
+                "auction_tag": "⚡高位换手观察",
+                "auction_level": "neutral",
+                "auction_action": f"高位竞昨比{ar:.1f}%，看09:30后能否快速承接转强",
+                "threshold_rule": rule_str,
+            }
+        # Low/Mid 1~2B (yizi/T-board threshold = 3x turnover board)
         danger_ar = 15.0 if is_yizi_prev else 10.0
+        lock_ar = 5.0 if is_yizi_prev else 3.0
+        sweet_lo = 5.0 if is_yizi_prev else 3.0
+        style_cn = "一字/T字" if is_yizi_prev else "换手"
         if ar >= danger_ar:
-            return {"auction_tag": "💣天量兑现核雷", "auction_level": "danger", "auction_action": f"低中位换手首/二板竞昨比{ar:.1f}%爆天量（实测大面32%~43%、开→收-1.3%~-3.6%），严禁追高！"}
-        if 2.0 <= op < 5.0 and ar < (5.0 if is_yizi_prev else 3.0):
-            return {"auction_tag": "✨黄金锁仓接力", "auction_level": "ignite", "auction_action": f"中高开+{op:.1f}%配缩量{ar:.1f}%（实测高走率70.3%、开→收+1.88%、大面仅8.6%）"}
-        if 3.0 <= ar < 10.0 and op >= 0.0:
-            return {"auction_tag": "🔥温和放量冲板", "auction_level": "good", "auction_action": f"竞昨比{ar:.1f}%落入黄金甜点区（实测当日封板率23%~28%）"}
+            return {
+                "auction_tag": "💣天量兑现核雷",
+                "auction_level": "danger",
+                "auction_action": f"低中位{style_cn}{prev_lb}板竞昨比{ar:.1f}%爆天量（实测大面32%~43%、开→收-1.3%~-3.6%），严禁追高！",
+                "threshold_rule": rule_str,
+            }
+        if 2.0 <= op < 5.0 and ar < lock_ar:
+            return {
+                "auction_tag": "✨黄金锁仓接力",
+                "auction_level": "ignite",
+                "auction_action": f"中高开+{op:.1f}%配缩量{ar:.1f}%（实测高走率70.3%、开→收+1.88%、大面仅8.6%）",
+                "threshold_rule": rule_str,
+            }
+        if sweet_lo <= ar < danger_ar and op >= 0.0:
+            return {
+                "auction_tag": "🔥温和放量冲板",
+                "auction_level": "good",
+                "auction_action": f"竞昨比{ar:.1f}%落入{style_cn}黄金甜点区（实测当日封板率23%~28%）",
+                "threshold_rule": rule_str,
+            }
+        if op >= 5.0 and ar < lock_ar:
+            return {
+                "auction_tag": "⚡缩量强高开",
+                "auction_level": "good",
+                "auction_action": f"强高开+{op:.1f}%配缩量{ar:.1f}%锁筹，盯09:35换手承接防秒砸",
+                "threshold_rule": rule_str,
+            }
         if op < -2.0:
-            return {"auction_tag": "⚠️低开分歧", "auction_level": "warn", "auction_action": f"涨停次日低开{op:.1f}%，封板率不足5%，宜逢反抽处理"}
-        return {"auction_tag": "👀平开常态", "auction_level": "neutral", "auction_action": f"竞昨比{ar:.1f}%，按开盘5分钟强弱定去留"}
+            return {
+                "auction_tag": "⚠️低开分歧",
+                "auction_level": "warn",
+                "auction_action": f"涨停次日低开{op:.1f}%，封板率不足5%，宜逢反抽处理",
+                "threshold_rule": rule_str,
+            }
+        return {
+            "auction_tag": "👀平开常态",
+            "auction_level": "neutral",
+            "auction_action": f"竞昨比{ar:.1f}%，按开盘5分钟强弱定去留",
+            "threshold_rule": rule_str,
+        }
 
     # Holding / Pullback (Special/Normal T+1, active holdings, SSP/SSN)
-    # 0. One-word limit-up opening (>=9.5%) -> extreme strength, never a "high-open dump" warning
-    if op >= 9.5:
+    # 0. One-word limit-up opening (>=9.5% or >=19% for 20cm) -> extreme strength, never a "high-open dump" warning
+    if op >= yizi_open_cut:
         if mode == "holding":
             return {
                 "auction_tag": "🚀一字涨停锁仓",

@@ -36,6 +36,7 @@ import { boardBadgeMeta, fmtPct, fmtSealWan, pctColorClass } from '../utils/form
 import { KlineChartCanvas } from './KlineChartCanvas';
 import { NormalPatternPanel } from './NormalPatternPanel';
 import { DragonWatchPanel } from './DragonWatchPanel';
+import { AuctionMonitorPanel } from './AuctionMonitorPanel';
 
 interface SpecialPatternPageProps {
   tradeDate: string;
@@ -95,8 +96,9 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
   onSendToRadar,
   onGroupsChanged,
 }) => {
-  const [suite, setSuite] = useState<'special' | 'normal' | 'dragon'>('special');
+  const [suite, setSuite] = useState<'special' | 'normal' | 'dragon' | 'auction'>('special');
   const [dragonCounts, setDragonCounts] = useState<{ total: number; deep: number }>({ total: 0, deep: 0 });
+  const [auctionCounts, setAuctionCounts] = useState<{ ignite: number; nuclear: number }>({ ignite: 0, nuclear: 0 });
   const [normalCounts, setNormalCounts] = useState<{
     normalSa: number;
     normalAll: number;
@@ -499,6 +501,27 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
               </span>
             )}
           </button>
+
+          <button
+            onClick={() => setSuite('auction')}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition border ${
+              suite === 'auction'
+                ? 'bg-cyan-500/20 text-cyan-100 border-cyan-500/55 shadow-sm shadow-cyan-500/10'
+                : 'bg-terminal-bg/80 text-slate-400 border-terminal-border hover:text-slate-200 hover:border-slate-600'
+            }`}
+          >
+            <Zap className={`w-4 h-4 ${suite === 'auction' ? 'text-cyan-400' : 'text-slate-500'}`} />
+            <span>⚡ 09:25 竞价监控</span>
+            <span className="text-[10px] font-normal text-slate-400 hidden sm:inline">
+              D+1分层 · 持仓/点火
+            </span>
+            {(auctionCounts.ignite > 0 || auctionCounts.nuclear > 0) && (
+              <span className="inline-flex items-center gap-1 font-mono text-[10px] px-1.5 py-0.5 rounded bg-terminal-bg/90 border border-terminal-border/80">
+                <span className="text-amber-300">✨{auctionCounts.ignite}</span>
+                {auctionCounts.nuclear > 0 && <span className="text-red-400">💣{auctionCounts.nuclear}</span>}
+              </span>
+            )}
+          </button>
         </div>
 
         <div className="hidden lg:flex items-center gap-2 text-[11px] text-slate-500">
@@ -526,6 +549,14 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
           onSendToRadar={onSendToRadar}
           onCountUpdate={(total, deep) => setDragonCounts({ total, deep })}
         />
+      ) : suite === 'auction' ? (
+        <AuctionMonitorPanel
+          tradeDate={tradeDate}
+          onOpenStock={onOpenStock}
+          onOpenConcept={onOpenConcept}
+          onSendToRadar={onSendToRadar}
+          onCountUpdate={(ignite, nuclear) => setAuctionCounts({ ignite, nuclear })}
+        />
       ) : (
         <>
       {/* Top Status & Discipline Banner */}
@@ -534,7 +565,7 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
           <div className="flex items-center gap-2.5 flex-wrap">
             <h1 className="text-base font-bold text-slate-100 flex items-center gap-2">
               <Sparkles className="w-5 h-5 text-amber-400" />
-              形态猎手 · Special &amp; SSP · V3.2
+              形态猎手 · Special &amp; SSP · V3.4
             </h1>
             {state?.market_regime && state.market_regime.light !== 'neutral' && (
               <span

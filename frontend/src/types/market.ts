@@ -1797,3 +1797,149 @@ export interface CombatCockpitResponse {
   positions: ActivePositionItem[];
   plans: CombatPlanCard[];
 }
+
+export interface D1AuctionItem {
+  ts_code: string;
+  name: string;
+  industry: string;
+  reason: string;
+  board_type: string;
+  ref_only: boolean;
+  circ_mv: number | null;
+  prev_lb: number;
+  board_tier: '1B' | '2B' | '3B+' | string;
+  seal_tier: 'yizi' | 'turnover' | string;
+  is_yizi_prev: boolean;
+  prev_open_times: number;
+  prev_seal_wan: number | null;
+  prev_turnover_yi: number | null;
+  runup_60d: number;
+  wave_tag: string;
+  height_tier: 'high' | 'low_mid' | string;
+  open_price: number | null;
+  open_pct: number | null;
+  auc_amt_wan: number | null;
+  prev_day_amt_wan: number | null;
+  auc_ratio_pct: number | null;
+  auc_mult: number | null;
+  auc_source: string;
+  auction_tag: string;
+  auction_level: 'ignite' | 'good' | 'neutral' | 'warn' | 'danger' | string;
+  auction_action: string;
+  threshold_rule: string;
+  cur_price: number | null;
+  cur_pct_chg: number | null;
+  open_to_close_pct: number | null;
+  is_zt_today: boolean;
+  is_broken_today: boolean;
+  intraday_status: string;
+}
+
+export interface D1AuctionTierRow {
+  key: string;
+  label: string;
+  rule_tip: string;
+  count: number;
+  avg_open_pct: number | null;
+  avg_auc_ratio: number | null;
+  golden_cnt: number;
+  good_cnt: number;
+  danger_cnt: number;
+  promoted_cnt: number | null;
+  promotion_rate: number | null;
+}
+
+export interface D1AuctionSectorRankItem {
+  industry: string;
+  count: number;
+  avg_open_pct: number | null;
+  avg_auc_ratio: number | null;
+  strong_cnt: number;
+  nuclear_cnt: number;
+  promoted_cnt: number | null;
+  leaders: Array<{
+    ts_code: string;
+    name: string;
+    prev_lb: number;
+    open_pct: number | null;
+    auction_tag: string;
+  }>;
+}
+
+export interface AuctionHoldingCheckItem {
+  ts_code: string;
+  name: string;
+  industry: string;
+  cost_price: number;
+  buy_date: string;
+  open_price: number | null;
+  open_pct: number | null;
+  open_pnl_pct: number | null;
+  auc_amt_wan: number | null;
+  prev_day_amt_wan: number | null;
+  auc_ratio_pct: number | null;
+  auc_mult: number | null;
+  auc_source: string;
+  auction_tag: string;
+  auction_level: string;
+  auction_action: string;
+}
+
+export interface AuctionPullbackCheckItem {
+  pool: string;
+  ts_code: string;
+  name: string;
+  industry: string;
+  circ_mv: number | null;
+  pattern_grade: string;
+  pattern_score: number | null;
+  days_since_zt: number | null;
+  burst_tag: string;
+  open_price: number | null;
+  open_pct: number | null;
+  auc_amt_wan: number | null;
+  auc_ratio_pct: number | null;
+  auc_mult: number | null;
+  auc_source: string;
+  auction_tag: string;
+  auction_level: string;
+  auction_action: string;
+}
+
+export interface D1AuctionScanResponse {
+  trade_date: string;
+  prev_trade_date: string;
+  is_live: boolean;
+  has_outcome: boolean;
+  thermometer: {
+    total_10cm: number;
+    checked_cnt: number;
+    excluded_small_cap: number;
+    excluded_20cm: number;
+    excluded_star_bse: number;
+    avg_open_pct: number | null;
+    median_open_pct: number | null;
+    red_open_rate: number | null;
+    yizi_lock_cnt: number;
+    golden_lock_cnt: number;
+    high_strong_cnt: number;
+    sweet_cnt: number;
+    nuclear_cnt: number;
+    high_bleed_cnt: number;
+    danger_rate: number | null;
+    promoted_cnt: number | null;
+    promotion_rate: number | null;
+    sentiment_verdict: string;
+    sentiment_level: string;
+  };
+  tier_matrix: D1AuctionTierRow[];
+  sector_auction_rank: D1AuctionSectorRankItem[];
+  items: D1AuctionItem[];
+  context?: {
+    summary: Record<string, number>;
+    holdings: AuctionHoldingCheckItem[];
+    pullback_ignites: AuctionPullbackCheckItem[];
+    pullback_alerts: AuctionPullbackCheckItem[];
+  } | null;
+  elapsed_ms: number;
+}

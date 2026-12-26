@@ -7,6 +7,7 @@ import type {
   ConceptTagItem,
   DailyOverview,
   DailyReviewData,
+  D1AuctionScanResponse,
   DataCoverage,
   DataHealthMatrixResponse,
   DatesResponse,
@@ -560,6 +561,23 @@ export const api = {
   archiveCombatPlan: (planId: number) => sendJson<{ ok: boolean }>(`/api/combat/plans/${planId}`, 'DELETE'),
 
   // === Decision Verification Journal (Hybrid Chat + Visual Ledger) ===
+  getD1AuctionScan: (opts: {
+    tradeDate?: string;
+    live?: boolean;
+    include20cm?: boolean;
+    includeSmallCap?: boolean;
+    includeContext?: boolean;
+  } = {}) => {
+    const params = new URLSearchParams();
+    if (opts.tradeDate) params.set('trade_date', opts.tradeDate);
+    if (opts.live !== undefined) params.set('live', String(opts.live));
+    if (opts.include20cm) params.set('include_20cm', 'true');
+    if (opts.includeSmallCap) params.set('include_small_cap', 'true');
+    if (opts.includeContext === false) params.set('include_context', 'false');
+    const qs = params.toString();
+    return getJson<D1AuctionScanResponse>(`/api/ai-hub/auction-scan${qs ? `?${qs}` : ''}`);
+  },
+
   listJournalSessions: (live = true) => getJson<any>(`/api/journal/sessions?live=${live ? 'true' : 'false'}`),
   getJournalSession: (sessionId: number, live = true) =>
     getJson<any>(`/api/journal/sessions/${sessionId}?live=${live ? 'true' : 'false'}`),

@@ -47,6 +47,7 @@ from backend.core.pattern_v32 import (
     detect_sector_ignition_signals,
     diagnose_call_auction_signal,
     fetch_call_auction_batch,
+    resolve_pit_circ_mv_map,
 )
 from backend.core.regime_engine import get_market_regime_state
 
@@ -1869,5 +1870,384 @@ def run_0925_auction_checkup(
         "pullback_alerts": [x for x in pullback_out if x["auction_level"] in ("danger", "warn")][:12],
         "pullback_all": pullback_out[:30],
         "prev_zt_radar": prev_zt_out[:25],
+        "elapsed_ms": round((time.time() - t0) * 1000, 1),
+    }
+
+
+def run_d1_zt_auction_scan(
+    conn: sqlite3.Connection,
+    trade_date: Optional[str] = None,
+    live: Optional[bool] = None,
+    include_20cm: bool = False,
+    include_small_cap: bool = False,
+    include_context: bool = True,
+) -> Dict[str, Any]:
+    """
+    P1 Full-Coverage D+1 Limit-Up Stratified 09:25 Call-Auction Monitor (`/api/ai-hub/auction-scan`):
+      - Covers ALL yesterday's non-ST 10cm >=30亿 limit-up stocks (optional 20cm ref_only & <30亿 toggle).
+      - Stratifies strictly along 3 empirical axes:
+          1) Board count: 1B / 2B / 3B+
+          2) 60d Height:  low_mid (<60% & <3B) vs high (>=60% or >=3B -> volume logic REVERSES!)
+          3) Seal style:  turnover vs yizi/T-board (3x auction ratio thresholds!)
+      - Computes 09:25 D+1 Auction Sentiment Thermometer, 5-Tier Summary Matrix,
+        Sector Auction Strength Ranking, and optional live/EOD intraday promotion tracking.
+      - Optionally embeds `context` (holdings + SSP/SSN pullback ignites/alerts) for unified morning UI.
+    """
+    t0 = time.time()
+    td, auto_live = _resolve_target_date(conn, trade_date)
+    use_live = auto_live if live is None else bool(live)
+
+    cal2 = _get_trading_dates_up_to(conn, td, limit=2)
+    prev_td = cal2[-2] if (len(cal2) >= 2 and cal2[-1] == td) else (cal2[-1] if cal2 and cal2[-1] < td else "")
+
+    raw_rows: List[Dict[str, Any]] = []
+    if prev_td:
+        raw_rows = [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT r.ts_code,
+                       COALESCE(NULLIF(r.name, ''), sb.name, r.ts_code) AS name,
+                       COALESCE(NULLIF(r.industry, ''), sb.industry, '') AS industry,
+                       COALESCE(r.reason, '') AS reason,
+                       COALESCE(NULLIF(r.board_type, ''), sb.board, 'main') AS board_type,
+                       r.lianban_days, r.seal_style, r.open_times, r.first_seal_time,
+                       r.seal_amount, r.lu_limit_order,
+                       COALESCE(NULLIF(r.turnover_amount, 0), ROUND(b.amount / 10000.0, 2)) AS turnover_amount,
+                       COALESCE(r.circ_mv, sb.circ_mv, 0) AS fallback_mv
+                FROM limit_up_records r
+                LEFT JOIN stock_basic sb ON r.ts_code = sb.ts_code
+                LEFT JOIN daily_bars b ON r.ts_code = b.ts_code AND r.trade_date = b.trade_date
+                WHERE r.trade_date = ? AND r.is_st = 0
+                ORDER BY r.lianban_days DESC, COALESCE(r.seal_amount, 0) DESC
+                """,
+                (prev_td,),
+            ).fetchall()
+        ]
+
+    # Point-in-time circulating MV strictly <= prev_td
+    pit_mv = resolve_pit_circ_mv_map(conn, [r["ts_code"] for r in raw_rows], prev_td) if (raw_rows and prev_td) else {}
+
+    kept_rows: List[Dict[str, Any]] = []
+    excluded_star_bse = 0
+    excluded_20cm = 0
+    excluded_small_cap = 0
+
+    for r in raw_rows:
+        tc = r["ts_code"]
+        bt = str(r.get("board_type") or "main")
+        if bt in ("star", "bse"):
+            excluded_star_bse += 1
+            continue
+        is_20 = bt == "chinext"
+        if is_20 and not include_20cm:
+            excluded_20cm += 1
+            continue
+        mv = float(pit_mv.get(tc) or r.get("fallback_mv") or 0.0)
+        if not include_small_cap and mv > 0 and mv < 30.0:
+            excluded_small_cap += 1
+            continue
+        r["_circ_mv"] = round(mv, 1) if mv > 0 else None
+        r["_is_20cm"] = is_20
+        kept_rows.append(r)
+
+    kept_codes = [r["ts_code"] for r in kept_rows]
+    auc_map = fetch_call_auction_batch(conn, kept_codes, target_date=td, use_live=use_live, max_live_minute_fetch=80) if kept_codes else {}
+    wave_map = compute_wave_position_batch(conn, kept_codes, prev_td) if (kept_codes and prev_td) else {}
+
+    # Intraday / EOD outcome tracking on td (strictly display-only, never used inside auction diagnosis!)
+    cur_bars: Dict[str, Dict[str, Any]] = {}
+    zt_today_set = set()
+    broken_today_set = set()
+    live_q_map: Dict[str, Dict[str, Any]] = {}
+    if kept_codes:
+        c_ph = ",".join("?" for _ in kept_codes)
+        for b in conn.execute(
+            f"SELECT ts_code, open, high, low, close, pct_chg, amount FROM daily_bars WHERE trade_date = ? AND ts_code IN ({c_ph})",
+            [td, *kept_codes],
+        ).fetchall():
+            cur_bars[b["ts_code"]] = dict(b)
+        for z in conn.execute(
+            f"SELECT ts_code FROM limit_up_records WHERE trade_date = ? AND ts_code IN ({c_ph})",
+            [td, *kept_codes],
+        ).fetchall():
+            zt_today_set.add(z["ts_code"])
+        for br in conn.execute(
+            f"SELECT ts_code FROM broken_board_records WHERE trade_date = ? AND ts_code IN ({c_ph})",
+            [td, *kept_codes],
+        ).fetchall():
+            broken_today_set.add(br["ts_code"])
+        if use_live:
+            try:
+                snap = fetch_tencent_batch(kept_codes)
+                live_q_map = {q["ts_code"]: q for q in (snap.get("quotes") or []) if q.get("ts_code")}
+            except Exception:
+                live_q_map = {}
+
+    now_hhmm = datetime.datetime.now().strftime("%H:%M")
+    today_iso = datetime.date.today().isoformat()
+    is_preopen_now = bool(use_live and td == today_iso and now_hhmm < "09:30")
+
+    items: List[Dict[str, Any]] = []
+    for r in kept_rows:
+        tc = r["ts_code"]
+        ai = auc_map.get(tc) or {}
+        wi = wave_map.get(tc) or {}
+        prev_lb = int(r.get("lianban_days") or 1)
+        runup60 = float(wi.get("runup_60d") or 0.0)
+        seal_style = str(r.get("seal_style") or "")
+        open_times = int(r.get("open_times") or 0)
+        first_hhmm = str(r.get("first_seal_time") or "").split(" ")[-1][:5]
+        t_wan = float(r.get("turnover_amount") or 0.0)
+        is_yizi_prev = bool(
+            seal_style in ("yizi", "t_board")
+            or (open_times == 0 and 0 < t_wan < 12000.0 and first_hhmm and first_hhmm <= "09:30")
+        )
+        is_20 = bool(r["_is_20cm"])
+        height_tier = "high" if (runup60 >= 60.0 or prev_lb >= 3) else "low_mid"
+        board_tier = "3B+" if prev_lb >= 3 else ("2B" if prev_lb == 2 else "1B")
+        seal_tier = "yizi" if is_yizi_prev else "turnover"
+
+        diag = diagnose_call_auction_signal(
+            "prev_zt",
+            open_pct=ai.get("open_pct"),
+            auc_ratio_pct=ai.get("auc_ratio_pct"),
+            auc_mult=ai.get("auc_mult"),
+            prev_lb=prev_lb,
+            is_yizi_prev=is_yizi_prev,
+            runup_60d=runup60,
+            is_20cm=is_20,
+        )
+
+        # Current / EOD tracking
+        lq = live_q_map.get(tc) or {}
+        cb = cur_bars.get(tc) or {}
+        cur_price = float(lq.get("price") or cb.get("close") or 0.0) or None
+        cur_pct = lq.get("pct_chg") if lq.get("pct_chg") is not None else cb.get("pct_chg")
+        cur_pct_val = round(float(cur_pct), 2) if cur_pct is not None else None
+        op_px = ai.get("open_price")
+        open_to_close = (
+            round((cur_price / op_px - 1.0) * 100.0, 2)
+            if (cur_price and op_px and op_px > 0 and not is_preopen_now)
+            else None
+        )
+        is_zt_today = bool(tc in zt_today_set or (lq and lq.get("is_limit_up")))
+        is_broken_today = bool(tc in broken_today_set) and not is_zt_today
+        if is_preopen_now or cur_pct_val is None:
+            intraday_status = "竞价中"
+        elif is_zt_today:
+            intraday_status = "晋级涨停"
+        elif is_broken_today:
+            intraday_status = "炸板"
+        elif cur_pct_val >= 0:
+            intraday_status = "红盘"
+        else:
+            intraday_status = "绿盘"
+
+        items.append(
+            {
+                "ts_code": tc,
+                "name": r["name"],
+                "industry": r["industry"] or "未分类",
+                "reason": (r.get("reason") or "")[:60],
+                "board_type": r["board_type"],
+                "ref_only": is_20,
+                "circ_mv": r["_circ_mv"],
+                "prev_lb": prev_lb,
+                "board_tier": board_tier,
+                "seal_tier": seal_tier,
+                "is_yizi_prev": is_yizi_prev,
+                "prev_open_times": open_times,
+                "prev_seal_wan": round(float(r["seal_amount"]), 0) if r.get("seal_amount") else None,
+                "prev_turnover_yi": round(t_wan / 1e4, 2) if t_wan > 0 else None,
+                "runup_60d": round(runup60, 1),
+                "wave_tag": wi.get("wave_tag") or "",
+                "height_tier": height_tier,
+                "open_price": op_px,
+                "open_pct": ai.get("open_pct"),
+                "auc_amt_wan": ai.get("auc_amt_wan"),
+                "prev_day_amt_wan": ai.get("prev_day_amt_wan"),
+                "auc_ratio_pct": ai.get("auc_ratio_pct"),
+                "auc_mult": ai.get("auc_mult"),
+                "auc_source": ai.get("auc_source") or "",
+                "auction_tag": diag["auction_tag"],
+                "auction_level": diag["auction_level"],
+                "auction_action": diag["auction_action"],
+                "threshold_rule": diag.get("threshold_rule") or "",
+                "cur_price": round(cur_price, 2) if cur_price else None,
+                "cur_pct_chg": cur_pct_val,
+                "open_to_close_pct": open_to_close,
+                "is_zt_today": is_zt_today,
+                "is_broken_today": is_broken_today,
+                "intraday_status": intraday_status,
+            }
+        )
+
+    # Sort: 10cm core first -> signal priority -> higher prev_lb -> higher auc_ratio_pct
+    tag_pri = {
+        "👑高位承接转强": 0,
+        "✨黄金锁仓接力": 1,
+        "🔒一字顶死": 2,
+        "🔥温和放量冲板": 3,
+        "⚡缩量强高开": 4,
+        "💣天量兑现核雷": 5,
+        "❄️高位缩量失血": 6,
+        "⚠️高位低开核杀": 7,
+        "⚡高位换手观察": 8,
+        "⚠️低开分歧": 9,
+        "👀平开常态": 10,
+    }
+    items.sort(
+        key=lambda x: (
+            1 if x["ref_only"] else 0,
+            tag_pri.get(x["auction_tag"], 15),
+            -x["prev_lb"],
+            -(x["auc_ratio_pct"] if x["auc_ratio_pct"] is not None else -1.0),
+        )
+    )
+
+    # 10cm core pool metrics (Thermometer)
+    core_10 = [x for x in items if not x["ref_only"]]
+    with_open = [x for x in core_10 if x["open_pct"] is not None]
+    opens_sorted = sorted(float(x["open_pct"]) for x in with_open)
+    avg_open = round(sum(opens_sorted) / len(opens_sorted), 2) if opens_sorted else None
+    med_open = round(opens_sorted[len(opens_sorted) // 2], 2) if opens_sorted else None
+    red_rate = round(sum(1 for v in opens_sorted if v > 0) / len(opens_sorted) * 100.0, 1) if opens_sorted else None
+
+    yizi_cnt = sum(1 for x in core_10 if x["auction_tag"] == "🔒一字顶死")
+    golden_cnt = sum(1 for x in core_10 if x["auction_tag"] == "✨黄金锁仓接力")
+    high_strong_cnt = sum(1 for x in core_10 if x["auction_tag"] == "👑高位承接转强")
+    sweet_cnt = sum(1 for x in core_10 if x["auction_tag"] in ("🔥温和放量冲板", "⚡缩量强高开"))
+    nuclear_cnt = sum(1 for x in core_10 if x["auction_tag"] == "💣天量兑现核雷")
+    high_bleed_cnt = sum(1 for x in core_10 if x["auction_tag"] in ("❄️高位缩量失血", "⚠️高位低开核杀"))
+    promoted_cnt = sum(1 for x in core_10 if x["is_zt_today"])
+    has_outcome = any(x["intraday_status"] != "竞价中" for x in core_10)
+    promo_rate = round(promoted_cnt / len(core_10) * 100.0, 1) if (core_10 and has_outcome) else None
+
+    if avg_open is None:
+        s_verdict, s_level = "等待竞价", "neutral"
+    elif avg_open >= 2.5 and (red_rate or 0) >= 68 and nuclear_cnt <= max(3, len(core_10) // 6):
+        s_verdict, s_level = "🔥 竞价强接力（高开普涨）", "ignite"
+    elif avg_open < 0.3 or (red_rate or 0) < 42 or (nuclear_cnt + high_bleed_cnt) >= max(6, len(core_10) // 3):
+        s_verdict, s_level = "❄️ 竞价遇冷/核雷偏多（谨防接力大面）", "danger"
+    elif high_strong_cnt >= 2 or golden_cnt >= 3:
+        s_verdict, s_level = "⚡ 结构分化（前排有强承接）", "good"
+    else:
+        s_verdict, s_level = "👀 震荡温和（精选黄金锁仓/甜点区）", "neutral"
+
+    thermometer = {
+        "total_10cm": len(core_10),
+        "checked_cnt": len(with_open),
+        "excluded_small_cap": excluded_small_cap,
+        "excluded_20cm": excluded_20cm,
+        "excluded_star_bse": excluded_star_bse,
+        "avg_open_pct": avg_open,
+        "median_open_pct": med_open,
+        "red_open_rate": red_rate,
+        "yizi_lock_cnt": yizi_cnt,
+        "golden_lock_cnt": golden_cnt,
+        "high_strong_cnt": high_strong_cnt,
+        "sweet_cnt": sweet_cnt,
+        "nuclear_cnt": nuclear_cnt,
+        "high_bleed_cnt": high_bleed_cnt,
+        "danger_rate": round((nuclear_cnt + high_bleed_cnt) / len(core_10) * 100.0, 1) if core_10 else None,
+        "promoted_cnt": promoted_cnt if has_outcome else None,
+        "promotion_rate": promo_rate,
+        "sentiment_verdict": s_verdict,
+        "sentiment_level": s_level,
+    }
+
+    # 5-Tier Stratified Matrix (core 10cm)
+    tier_defs = [
+        ("1B_turnover", "首板·换手 (低中位)", "甜点 3~10% / 黄金锁仓 2~5%×<3% / 核雷 ≥10%", lambda x: x["board_tier"] == "1B" and x["height_tier"] == "low_mid" and not x["is_yizi_prev"]),
+        ("1B_yizi", "首板·一字/T (×3阈值)", "阈值×3: 甜点 5~15% / 核雷 ≥15%", lambda x: x["board_tier"] == "1B" and x["height_tier"] == "low_mid" and x["is_yizi_prev"]),
+        ("2B_low_mid", "二板晋三 (低中位)", "甜点 3~10% / 核雷 ≥10%(一字≥15%)", lambda x: x["board_tier"] == "2B" and x["height_tier"] == "low_mid"),
+        ("3B_plus", "3板+高标 (量能反转)", "≥5%强承接(32~38%板) / <2%缩量失血(-1.46%)", lambda x: x["board_tier"] == "3B+"),
+        ("high_60d", "高位1~2板 (60日≥60%)", "高位反转: ≥5%强承接 / <2%冷清死亡", lambda x: x["board_tier"] != "3B+" and x["height_tier"] == "high"),
+    ]
+    tier_matrix: List[Dict[str, Any]] = []
+    for tkey, tlabel, trule, pred in tier_defs:
+        sub = [x for x in core_10 if pred(x)]
+        sub_op = [float(x["open_pct"]) for x in sub if x["open_pct"] is not None]
+        sub_ar = [float(x["auc_ratio_pct"]) for x in sub if x["auc_ratio_pct"] is not None]
+        sub_prom = sum(1 for x in sub if x["is_zt_today"])
+        tier_matrix.append(
+            {
+                "key": tkey,
+                "label": tlabel,
+                "rule_tip": trule,
+                "count": len(sub),
+                "avg_open_pct": round(sum(sub_op) / len(sub_op), 2) if sub_op else None,
+                "avg_auc_ratio": round(sum(sub_ar) / len(sub_ar), 2) if sub_ar else None,
+                "golden_cnt": sum(1 for x in sub if x["auction_level"] == "ignite"),
+                "good_cnt": sum(1 for x in sub if x["auction_level"] == "good"),
+                "danger_cnt": sum(1 for x in sub if x["auction_level"] == "danger"),
+                "promoted_cnt": sub_prom if has_outcome else None,
+                "promotion_rate": round(sub_prom / len(sub) * 100.0, 1) if (sub and has_outcome) else None,
+            }
+        )
+
+    # Sector Auction Strength Ranking (which industry won the 09:25 auction across yesterday's ZT pool)
+    sec_buckets: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for x in core_10:
+        ind = x["industry"] or "未分类"
+        sec_buckets[ind].append(x)
+    sector_auction_rank: List[Dict[str, Any]] = []
+    for ind, slist in sec_buckets.items():
+        s_ops = [float(x["open_pct"]) for x in slist if x["open_pct"] is not None]
+        s_ars = [float(x["auc_ratio_pct"]) for x in slist if x["auc_ratio_pct"] is not None]
+        strong_cnt = sum(1 for x in slist if x["auction_level"] in ("ignite", "good"))
+        nuc_cnt = sum(1 for x in slist if x["auction_level"] == "danger")
+        prom_cnt = sum(1 for x in slist if x["is_zt_today"])
+        leaders = sorted(slist, key=lambda x: (-(x["open_pct"] or -99.0), -x["prev_lb"]))[:3]
+        sector_auction_rank.append(
+            {
+                "industry": ind,
+                "count": len(slist),
+                "avg_open_pct": round(sum(s_ops) / len(s_ops), 2) if s_ops else None,
+                "avg_auc_ratio": round(sum(s_ars) / len(s_ars), 2) if s_ars else None,
+                "strong_cnt": strong_cnt,
+                "nuclear_cnt": nuc_cnt,
+                "promoted_cnt": prom_cnt if has_outcome else None,
+                "leaders": [
+                    {
+                        "ts_code": l["ts_code"],
+                        "name": l["name"],
+                        "prev_lb": l["prev_lb"],
+                        "open_pct": l["open_pct"],
+                        "auction_tag": l["auction_tag"],
+                    }
+                    for l in leaders
+                ],
+            }
+        )
+    sector_auction_rank.sort(
+        key=lambda s: (
+            -s["strong_cnt"],
+            -s["count"],
+            -(s["avg_open_pct"] if s["avg_open_pct"] is not None else -99.0),
+        )
+    )
+
+    context_block: Optional[Dict[str, Any]] = None
+    if include_context:
+        ctx = run_0925_auction_checkup(conn, trade_date=td, live=use_live, include_prev_zt=False)
+        context_block = {
+            "summary": ctx.get("summary") or {},
+            "holdings": ctx.get("holdings") or [],
+            "pullback_ignites": ctx.get("pullback_ignites") or [],
+            "pullback_alerts": ctx.get("pullback_alerts") or [],
+        }
+
+    return {
+        "trade_date": td,
+        "prev_trade_date": prev_td,
+        "is_live": use_live,
+        "has_outcome": has_outcome,
+        "thermometer": thermometer,
+        "tier_matrix": tier_matrix,
+        "sector_auction_rank": sector_auction_rank[:12],
+        "items": items,
+        "context": context_block,
         "elapsed_ms": round((time.time() - t0) * 1000, 1),
     }

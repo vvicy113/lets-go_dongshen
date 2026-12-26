@@ -141,7 +141,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onChangeTab, specia
       <div className="hidden lg:block px-2.5 pt-2.5 border-t border-terminal-border/60 text-[10px] text-slate-500 leading-relaxed">
         <div className="flex items-center gap-1.5 text-slate-300 font-medium mb-0.5">
           <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-          AI-First · V3.3
+          AI-First · V3.4.2
         </div>
         <div>看图 · 实时底座 · 验证留档</div>
       </div>
