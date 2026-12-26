@@ -1187,6 +1187,7 @@ def get_market_pulse_bundle(
                     "shrink_pct": m["shrink_pct"],
                     "price_cap_tag": m.get("price_cap_tag", ""),
                     "burst_tag": m.get("burst_tag", ""),
+                    "ma5_trend_tag": m.get("ma5_trend_tag", ""),
                     "wave_tag": m.get("wave_tag", ""),
                     "micro_tag": m.get("micro_tag", ""),
                 }
@@ -1201,12 +1202,28 @@ def get_market_pulse_bundle(
                     "grade": m["pattern_grade"],
                     "score": m["pattern_score"],
                     "burst_tag": m.get("burst_tag", ""),
+                    "ma5_trend_tag": m.get("ma5_trend_tag", ""),
                     "max_lb_10d": m.get("max_lb_10d", 1),
                     "circ_mv": m.get("circ_mv"),
                     "zt_quality_tag": m.get("zt_quality_tag", ""),
                 }
                 for m in (sp.get("matches") or [])
                 if m.get("burst_tag")
+            ][:8],
+            "special_ma5_picks": [
+                {
+                    "ts_code": m["ts_code"],
+                    "name": m["name"],
+                    "industry": m["industry"],
+                    "grade": m["pattern_grade"],
+                    "score": m["pattern_score"],
+                    "ma5_trend_tag": m.get("ma5_trend_tag", ""),
+                    "low_vs_ma5_pct": m.get("low_vs_ma5_pct"),
+                    "close_vs_ma5_pct": m.get("close_vs_ma5_pct"),
+                    "circ_mv": m.get("circ_mv"),
+                }
+                for m in (sp.get("matches") or [])
+                if m.get("is_ma5_hover") or m.get("ma5_trend_level") == "danger"
             ][:8],
             "special_surge9_top": [
                 {
@@ -1236,6 +1253,7 @@ def get_market_pulse_bundle(
                     "shrink_pct": m["shrink_pct"],
                     "price_cap_tag": m.get("price_cap_tag", ""),
                     "burst_tag": m.get("burst_tag", ""),
+                    "ma5_trend_tag": m.get("ma5_trend_tag", ""),
                     "wave_tag": m.get("wave_tag", ""),
                     "micro_tag": m.get("micro_tag", ""),
                 }
@@ -1251,12 +1269,29 @@ def get_market_pulse_bundle(
                     "score": m["pattern_score"],
                     "subtype": m["subtype_code"],
                     "burst_tag": m.get("burst_tag", ""),
+                    "ma5_trend_tag": m.get("ma5_trend_tag", ""),
                     "max_lb_window": m.get("max_lb_window", 1),
                     "circ_mv": m.get("circ_mv"),
                     "wave_tag": m.get("wave_tag", ""),
                 }
                 for m in (nm.get("matches") or [])
                 if m.get("burst_tag")
+            ][:8],
+            "normal_ma5_picks": [
+                {
+                    "ts_code": m["ts_code"],
+                    "name": m["name"],
+                    "industry": m["industry"],
+                    "grade": m["pattern_grade"],
+                    "score": m["pattern_score"],
+                    "subtype": m["subtype_code"],
+                    "ma5_trend_tag": m.get("ma5_trend_tag", ""),
+                    "low_vs_ma5_pct": m.get("low_vs_ma5_pct"),
+                    "close_vs_ma5_pct": m.get("close_vs_ma5_pct"),
+                    "circ_mv": m.get("circ_mv"),
+                }
+                for m in (nm.get("matches") or [])
+                if m.get("is_ma5_hover") or m.get("ma5_trend_level") == "danger"
             ][:8],
             "normal_surge9_top": [
                 {
@@ -1513,10 +1548,26 @@ def run_batch_stock_checkup(
         q = q_map.get(tc, {})
         blist = bars_map.get(tc, [])
         closes = [float(b["close"]) for b in blist if b.get("close")]
+        lows_b = [float(b["low"]) for b in blist if b.get("low")]
         ma5 = round(sum(closes[-5:]) / min(5, len(closes)), 2) if closes else None
+        prev_ma5 = round(sum(closes[-6:-1]) / 5.0, 2) if len(closes) >= 6 else None
         ma10 = round(sum(closes[-10:]) / min(10, len(closes)), 2) if len(closes) >= 5 else None
 
         price = q.get("price") or (closes[-1] if closes else None)
+        low_cur = q.get("low") or (lows_b[-1] if lows_b else None)
+        ma5_rising = bool(ma5 and prev_ma5 and ma10 and ma5 > prev_ma5 and ma5 > ma10)
+        low_vs_ma5 = round((float(low_cur) / ma5 - 1.0) * 100.0, 2) if (low_cur and ma5 and ma5 > 0) else None
+        close_vs_ma5 = round((float(price) / ma5 - 1.0) * 100.0, 2) if (price and ma5 and ma5 > 0) else None
+        if ma5_rising and low_vs_ma5 is not None and low_vs_ma5 >= 0.0 and close_vs_ma5 is not None and close_vs_ma5 <= 4.0:
+            ma5_state = "沿MA5上方悬空"
+        elif ma5_rising and close_vs_ma5 is not None and close_vs_ma5 > 4.0:
+            ma5_state = "强离MA5上方(>+4%)"
+        elif ma5_rising and low_vs_ma5 is not None and low_vs_ma5 < 0.0 and close_vs_ma5 is not None and close_vs_ma5 >= -0.2:
+            ma5_state = "踩MA5站回"
+        elif price and ma10 and float(price) >= ma10 * 0.995 and close_vs_ma5 is not None and close_vs_ma5 < -0.2:
+            ma5_state = "破MA5守MA10"
+        else:
+            ma5_state = "破MA10/弱势"
         vwap = None
         if q.get("amount_wan") and q.get("vol") and float(q["vol"]) > 0:
             # Tencent vol is in lots (100 shares), amount_wan is in 10,000 yuan -> price = (amount_wan * 10000) / (vol * 100)
@@ -1555,7 +1606,14 @@ def run_batch_stock_checkup(
                 },
                 "technicals": {
                     "ma5": ma5,
+                    "prev_ma5": prev_ma5,
                     "ma10": ma10,
+                    "ma5_position": {
+                        "ma5_rising": ma5_rising,
+                        "low_vs_ma5_pct": low_vs_ma5,
+                        "close_vs_ma5_pct": close_vs_ma5,
+                        "ma5_state": ma5_state,
+                    },
                     "wave": wave_map.get(tc) or {},
                     "micro": micro_map.get(tc) or {},
                     "call_auction": {

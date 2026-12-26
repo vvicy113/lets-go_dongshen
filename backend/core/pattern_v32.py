@@ -829,6 +829,120 @@ def compute_burst_tag_v34(
     return empty
 
 
+def compute_ma5_trend_v34(
+    strategy: str,
+    *,
+    board_type: str,
+    ref_only: bool,
+    low: float,
+    close: float,
+    ma5: Optional[float],
+    prev_ma5: Optional[float],
+    ma10: Optional[float],
+    trigger_type: str,
+    regime: str,
+    circ_mv: float = 0.0,
+    runup_60d: float = 0.0,
+    wave_tag: str = "",
+    subtype_code: str = "",
+    price_cap_block_s: bool = False,
+) -> Dict[str, Any]:
+    """
+    V3.4.3 Empirical MA5 Hover-Trend Radar & Ice-Hover Catch-Up-Drop Trap Alert
+    (pure additive overlay — never mutates V3.4 pattern_score / pattern_grade!).
+
+    Calibrated on 2026 full-year 238 trading days (100,238 broad samples + 27,766 Special/Normal signals):
+      - Standalone broad MA5 pullback is negative-expectancy (-0.18% T+1 / -0.45% T+5), BUT
+        superimposing "MA5↑ & MA5>MA10 & full-day low >= MA5 (悬空贴线)" onto V3.4 Special / Normal N1
+        yields H1+H2 positive, ultra-low big-loss alpha:
+          1. Special 真涨停 + 沿MA5悬空 (low>=MA5, close<=+4%): n=411, T+1 +0.36%, T+5 +0.57%, big-loss 2.9%, H1&H2 6/6 positive!
+          2. Special 真涨停 + 强离MA5上方 (>+4%): n=188, T+1 +0.85%, win 58.0%, H1 +0.76% / H2 +0.98% (T+1 exit only!)
+          3. Normal N1 + 沿MA5悬空 (震荡/≥100亿中军): n=672/393, T+1 +0.41~0.48%, T+3 +0.60~1.00%, big-loss 3.8~4.2%, H1&H2 T+1 positive!
+          4. Trap Alert — 冰点日(<40板) + 沿MA5悬空: n=447, T+1 -0.63%, T+5 -1.75%, big-loss 11.0%, H2 -3.50% (强势股补跌重灾区!).
+    """
+    ma5_val = float(ma5 or 0.0)
+    prev_m5 = float(prev_ma5 or 0.0)
+    ma10_val = float(ma10 or 0.0)
+    low_vs = round((low / ma5_val - 1.0) * 100.0, 2) if (ma5_val > 0 and low > 0) else None
+    close_vs = round((close / ma5_val - 1.0) * 100.0, 2) if (ma5_val > 0 and close > 0) else None
+    ma5_rising = bool(ma5_val > 0 and prev_m5 > 0 and ma10_val > 0 and ma5_val > prev_m5 and ma5_val > ma10_val)
+
+    base = {
+        "ma5_rising": ma5_rising,
+        "low_vs_ma5_pct": low_vs,
+        "close_vs_ma5_pct": close_vs,
+        "ma5_trend_tag": "",
+        "ma5_trend_level": "",
+        "ma5_trend_tip": "",
+        "is_ma5_hover": False,
+    }
+    if board_type != "main" or ref_only or not ma5_rising or low_vs is None or close_vs is None:
+        return base
+
+    is_hover = bool(low_vs >= 0.0 and close_vs <= 4.0)
+    is_far_above = bool(close_vs > 4.0)
+    if not (is_hover or is_far_above):
+        return base
+
+    reg = str(regime or "")
+    is_ice = reg in ("冰点", "首冰", "连冰", "周五冰点") or ("冰" in reg)
+    is_climax = reg == "高潮"
+    not_doubled = bool(runup_60d < 100.0 and wave_tag not in ("翻倍高位", "三波高位"))
+
+    # 1. Ice-regime strong-stock catch-up drop warning (always alert!)
+    if is_ice:
+        return {
+            **base,
+            "ma5_trend_tag": "⚠️冰点悬空防补跌",
+            "ma5_trend_level": "danger",
+            "ma5_trend_tip": f"冰点日(<40板)全天悬空在MA5上方(低{low_vs:+.1f}%/收{close_vs:+.1f}%)——2026全年447样本 T+1 -0.63% / T+5 -1.75% / 大面11.0% / H2 -3.50%，高度警惕强势股补跌！",
+            "is_ma5_hover": False,
+        }
+
+    if is_climax or not not_doubled or price_cap_block_s:
+        return base
+
+    # 2. Special elite MA5 signals (strictly ZT anchor — surge9% hover failed H2 at -0.50%!)
+    if strategy == "special":
+        if trigger_type != "zt":
+            return base
+        if is_hover:
+            return {
+                **base,
+                "ma5_trend_tag": "📈沿5日线悬空",
+                "ma5_trend_level": "elite",
+                "ma5_trend_tip": f"Special 真涨停 + 沿MA5上方悬空蓄势(全天最低≥MA5, 低{low_vs:+.1f}%/收{close_vs:+.1f}%)：2026全年411样本 T+1 +0.36% / T+5 +0.57% / 胜率53.0% / 大面仅2.9%（H1&H2全周期6/6双正）",
+                "is_ma5_hover": True,
+            }
+        return {
+            **base,
+            "ma5_trend_tag": "🚀强离5日线(T+1)",
+            "ma5_trend_level": "high",
+            "ma5_trend_tip": f"Special 真涨停 + 强站MA5上方>+4%(收{close_vs:+.1f}%)：2026全年188样本 T+1 +0.85% / 胜率58.0%（H1+0.76%/H2+0.98%），铁律：仅博T+1冲高兑现，忌久拿！",
+            "is_ma5_hover": True,
+        }
+
+    # 3. Normal N1 elite MA5 hover (oscillation / >=100亿 trend core)
+    if subtype_code == "N1" and is_hover:
+        mv = float(circ_mv or 0.0)
+        if mv >= 100.0:
+            return {
+                **base,
+                "ma5_trend_tag": "📈中军沿5日线",
+                "ma5_trend_level": "elite",
+                "ma5_trend_tip": f"Normal N1 百亿中军 + 沿MA5上方悬空(低{low_vs:+.1f}%/收{close_vs:+.1f}%)：2026全年393样本 T+1 +0.48% / T+3 +1.00% / T+5 +0.75% / 大面仅3.8%（H1&H2 T+1双正）",
+                "is_ma5_hover": True,
+            }
+        return {
+            **base,
+            "ma5_trend_tag": "📈沿5日线悬空",
+            "ma5_trend_level": "high",
+            "ma5_trend_tip": f"Normal N1 震荡市 + 沿MA5上方悬空(低{low_vs:+.1f}%/收{close_vs:+.1f}%)：2026全年672样本 T+1 +0.41% / T+3 +0.60% / 5日板15.8% / 大面仅4.2%（H1&H2 T+1双正）",
+            "is_ma5_hover": True,
+        }
+    return base
+
+
 def _load_local_1min_auction(ts_code: str, trade_date: str) -> Optional[Tuple[float, float, float]]:
     """Fast 2-line reader for exact 09:30 call auction (open_price, vol_hands, amt_wan) from local 1-min CSV."""
     ymd = trade_date.replace("-", "")

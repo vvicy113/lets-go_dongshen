@@ -102,6 +102,7 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
   const [selectedIndustry, setSelectedIndustry] = useState<string>('');
   const [hideHighWave, setHideHighWave] = useState(false);
   const [onlyBurst, setOnlyBurst] = useState(false);
+  const [onlyMa5Hover, setOnlyMa5Hover] = useState(false);
   const [ssnFilter, setSsnFilter] = useState<'all' | 'ignite' | 'surge' | 'breakout' | 'expiring'>('all');
   const [searchKw, setSearchKw] = useState('');
   const [showDetached, setShowDetached] = useState(true);
@@ -215,8 +216,9 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
 
   const filteredNormal = useMemo(() => {
     let list = [...(state?.normal_items || [])];
-    if (onlyBurst) {
-      list = list.filter((x) => Boolean(x.burst_tag));
+    if (onlyBurst || onlyMa5Hover) {
+      if (onlyBurst) list = list.filter((x) => Boolean(x.burst_tag));
+      if (onlyMa5Hover) list = list.filter((x) => Boolean(x.is_ma5_hover));
     } else if (gradeFilter === 'SA') {
       list = list.filter((x) => x.pattern_grade === 'S' || x.pattern_grade === 'A');
     } else if (gradeFilter === 'S') {
@@ -250,7 +252,7 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
       );
     }
     return list;
-  }, [state?.normal_items, gradeFilter, subtypeFilter, sourceFilter, hideRef20cm, selectedIndustry, hideHighWave, onlyBurst, searchKw]);
+  }, [state?.normal_items, gradeFilter, subtypeFilter, sourceFilter, hideRef20cm, selectedIndustry, hideHighWave, onlyBurst, onlyMa5Hover, searchKw]);
 
   const filteredSsn = useMemo(() => {
     let list = [...(state?.ssn_items || [])];
@@ -258,6 +260,8 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
     else if (ssnFilter === 'surge') list = list.filter((x) => x.is_live_surge);
     else if (ssnFilter === 'breakout') list = list.filter((x) => x.status === 'breakout');
     else if (ssnFilter === 'expiring') list = list.filter((x) => x.days_remaining <= 2);
+    if (onlyBurst) list = list.filter((x) => Boolean(x.burst_tag));
+    if (onlyMa5Hover) list = list.filter((x) => Boolean(x.is_ma5_hover));
 
     const kw = searchKw.trim().toLowerCase();
     if (kw) {
@@ -270,7 +274,7 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
       );
     }
     return list;
-  }, [state?.ssn_items, ssnFilter, searchKw]);
+  }, [state?.ssn_items, ssnFilter, onlyBurst, onlyMa5Hover, searchKw]);
 
   // Keyboard ↑/↓ rapid preview flipping
   useEffect(() => {
@@ -906,6 +910,17 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                     >
                       🔥 二波/博板 ({state?.summary.burst_count ?? 0})
                     </button>
+                    <button
+                      onClick={() => setOnlyMa5Hover((v) => !v)}
+                      title="只看2026实证H1&H2双正的「N1沿5日线悬空」标的（全天最低≥MA5，震荡市T+1 +0.41%/T+3 +0.60%；≥100亿中军T+1 +0.48%/T+3 +1.00%/大面仅3.8%）"
+                      className={`px-2 py-0.5 rounded border transition ${
+                        onlyMa5Hover
+                          ? 'bg-teal-500/25 text-teal-100 border-teal-400/60 font-semibold'
+                          : 'bg-terminal-bg/60 text-teal-300/90 border-teal-500/35 hover:bg-teal-500/15'
+                      }`}
+                    >
+                      📈 沿5日线 ({state?.summary.ma5_hover_count ?? 0})
+                    </button>
                   </div>
 
                   {/* V3.3 Trigger Source Filter Row */}
@@ -1068,6 +1083,20 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                                   }`}
                                 >
                                   {item.burst_tag}
+                                </span>
+                              )}
+                              {item.ma5_trend_tag && (
+                                <span
+                                  title={item.ma5_trend_tip || '2026全周期实证MA5趋势信号'}
+                                  className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${
+                                    item.ma5_trend_level === 'danger'
+                                      ? 'bg-red-500/25 text-red-200 border-red-400/60'
+                                      : item.ma5_trend_level === 'elite'
+                                      ? 'bg-teal-500/22 text-teal-100 border-teal-400/55'
+                                      : 'bg-sky-500/22 text-sky-100 border-sky-400/55'
+                                  }`}
+                                >
+                                  {item.ma5_trend_tag}
                                 </span>
                               )}
                               {item.stale_tag && (
@@ -1320,7 +1349,18 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                           : 'bg-terminal-bg/60 text-fuchsia-300/90 border-fuchsia-500/35 hover:bg-fuchsia-500/15'
                       }`}
                     >
-                      🔥 二波/博板 ({state?.summary.burst_count ?? 0})
+                      🔥 二波/博板 ({(state?.ssn_items || []).filter((x) => Boolean(x.burst_tag)).length})
+                    </button>
+                    <button
+                      onClick={() => setOnlyMa5Hover((v) => !v)}
+                      title="只看2026实证H1&H2双正的「N1沿5日线悬空」标的（全天最低≥MA5，震荡市T+1 +0.41%/T+3 +0.60%；≥100亿中军T+1 +0.48%/T+3 +1.00%/大面仅3.8%）"
+                      className={`px-2 py-0.5 rounded border transition ${
+                        onlyMa5Hover
+                          ? 'bg-teal-500/25 text-teal-100 border-teal-400/60 font-semibold'
+                          : 'bg-terminal-bg/60 text-teal-300/90 border-teal-500/35 hover:bg-teal-500/15'
+                      }`}
+                    >
+                      📈 沿5日线 ({(state?.ssn_items || []).filter((x) => Boolean(x.is_ma5_hover)).length})
                     </button>
                   </div>
                   <span className="text-[11px] font-mono text-slate-400">
@@ -1394,6 +1434,18 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                                   className="text-[10px] px-1.5 py-0.5 rounded border bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-400/45 font-semibold"
                                 >
                                   {item.burst_tag}
+                                </span>
+                              )}
+                              {item.ma5_trend_tag && (
+                                <span
+                                  title={item.ma5_trend_tip || '2026全周期实证MA5趋势信号'}
+                                  className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${
+                                    item.ma5_trend_level === 'danger'
+                                      ? 'bg-red-500/25 text-red-200 border-red-400/60'
+                                      : 'bg-teal-500/20 text-teal-200 border-teal-400/45'
+                                  }`}
+                                >
+                                  {item.ma5_trend_tag}
                                 </span>
                               )}
                               <span className="text-[10px] px-1.5 py-0.5 rounded bg-terminal-bg text-slate-300 border border-terminal-border font-mono">

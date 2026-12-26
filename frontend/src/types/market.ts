@@ -1076,6 +1076,12 @@ export interface SpecialPatternItem {
   burst_tag?: string;
   burst_level?: 'elite' | 'high' | 'offense' | string;
   burst_tip?: string;
+  ma5_trend_tag?: string;
+  ma5_trend_level?: 'elite' | 'high' | 'danger' | string;
+  ma5_trend_tip?: string;
+  is_ma5_hover?: boolean;
+  low_vs_ma5_pct?: number | null;
+  close_vs_ma5_pct?: number | null;
   micro_tag?: string;
   micro_level?: 'good' | 'neutral' | 'warn' | 'danger' | string;
   top10_vol_bias?: number | null;
@@ -1180,6 +1186,10 @@ export interface SspTrackItem {
   burst_tag?: string;
   burst_level?: string;
   burst_tip?: string;
+  ma5_trend_tag?: string;
+  ma5_trend_level?: string;
+  ma5_trend_tip?: string;
+  is_ma5_hover?: boolean;
   auction_open_pct?: number | null;
   auction_amt_wan?: number | null;
   auction_ratio_pct?: number | null;
@@ -1225,6 +1235,7 @@ export interface SpecialDashboardState {
     special_count: number;
     special_s_grade: number;
     burst_count?: number;
+    ma5_hover_count?: number;
     zt_count?: number;
     surge_count?: number;
     broken_count?: number;
@@ -1397,6 +1408,12 @@ export interface NormalPatternItem {
   burst_tag?: string;
   burst_level?: 'elite' | 'high' | 'offense' | string;
   burst_tip?: string;
+  ma5_trend_tag?: string;
+  ma5_trend_level?: 'elite' | 'high' | 'danger' | string;
+  ma5_trend_tip?: string;
+  is_ma5_hover?: boolean;
+  low_vs_ma5_pct?: number | null;
+  close_vs_ma5_pct?: number | null;
   micro_tag?: string;
   micro_level?: 'good' | 'neutral' | 'warn' | 'danger' | string;
   top10_vol_bias?: number | null;
@@ -1460,6 +1477,10 @@ export interface SsnTrackItem {
   burst_tag?: string;
   burst_level?: string;
   burst_tip?: string;
+  ma5_trend_tag?: string;
+  ma5_trend_level?: string;
+  ma5_trend_tip?: string;
+  is_ma5_hover?: boolean;
   auction_open_pct?: number | null;
   auction_amt_wan?: number | null;
   auction_ratio_pct?: number | null;
@@ -1486,6 +1507,7 @@ export interface NormalDashboardState {
     normal_s_grade: number;
     normal_sa_grade: number;
     burst_count?: number;
+    ma5_hover_count?: number;
     zt_count?: number;
     surge_count?: number;
     broken_count?: number;

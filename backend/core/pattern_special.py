@@ -26,6 +26,7 @@ from backend.core.pattern_v32 import (
     build_trigger_candidate_pool,
     compute_burst_tag_v34,
     compute_intraday_micro_batch,
+    compute_ma5_trend_v34,
     compute_price_cap_v34,
     compute_wave_position_batch,
     detect_sector_ignition_signals,
@@ -497,6 +498,7 @@ def evaluate_doji_candidate(
 
     closes = [float(b.get("close") or 0.0) for b in bars_asc if b.get("close")]
     ma5 = round(sum(closes[-5:]) / min(5, len(closes)), 2) if len(closes) >= 3 else None
+    prev_ma5 = round(sum(closes[-6:-1]) / 5.0, 2) if len(closes) >= 6 else None
     ma10 = round(sum(closes[-10:]) / min(10, len(closes)), 2) if len(closes) >= 5 else None
 
     if hold_zt_open:
@@ -705,6 +707,22 @@ def evaluate_doji_candidate(
         runup_60d=runup_60d,
         regime=str((market_regime or {}).get("regime") or ""),
     )
+    ma5_tr = compute_ma5_trend_v34(
+        "special",
+        board_type=board_type,
+        ref_only=ref_only,
+        low=l,
+        close=c,
+        ma5=ma5,
+        prev_ma5=prev_ma5,
+        ma10=ma10,
+        trigger_type=trigger_type,
+        regime=str((market_regime or {}).get("regime") or ""),
+        circ_mv=circ_mv,
+        runup_60d=runup_60d,
+        wave_tag=wave_tag,
+        price_cap_block_s=price_cap_block_s,
+    )
 
     # Inline volume sparkline from peak day -> today
     sparkline = []
@@ -807,6 +825,12 @@ def evaluate_doji_candidate(
         "burst_tag": burst["burst_tag"],
         "burst_level": burst["burst_level"],
         "burst_tip": burst["burst_tip"],
+        "ma5_trend_tag": ma5_tr["ma5_trend_tag"],
+        "ma5_trend_level": ma5_tr["ma5_trend_level"],
+        "ma5_trend_tip": ma5_tr["ma5_trend_tip"],
+        "is_ma5_hover": ma5_tr["is_ma5_hover"],
+        "low_vs_ma5_pct": ma5_tr["low_vs_ma5_pct"],
+        "close_vs_ma5_pct": ma5_tr["close_vs_ma5_pct"],
         "micro_tag": "",
         "micro_level": "neutral",
         "top10_vol_bias": None,
@@ -1103,6 +1127,12 @@ def persist_special_scan(
             "burst_tag": m.get("burst_tag", ""),
             "burst_level": m.get("burst_level", ""),
             "burst_tip": m.get("burst_tip", ""),
+            "ma5_trend_tag": m.get("ma5_trend_tag", ""),
+            "ma5_trend_level": m.get("ma5_trend_level", ""),
+            "ma5_trend_tip": m.get("ma5_trend_tip", ""),
+            "is_ma5_hover": bool(m.get("is_ma5_hover", False)),
+            "low_vs_ma5_pct": m.get("low_vs_ma5_pct"),
+            "close_vs_ma5_pct": m.get("close_vs_ma5_pct"),
             "micro_tag": m.get("micro_tag"),
             "micro_level": m.get("micro_level"),
             "top10_vol_bias": m.get("top10_vol_bias"),
@@ -1705,8 +1735,8 @@ def get_special_dashboard_state(
                 ).fetchall()
                 if not cur_rows:
                     need_scan = True
-                elif not any('"burst_tag"' in (r["meta_json"] or "") for r in cur_rows):
-                    # Auto-refresh stale snapshot once so V3.4 price×cap + burst tags apply immediately
+                elif not any('"ma5_trend_tag"' in (r["meta_json"] or "") for r in cur_rows):
+                    # Auto-refresh stale snapshot once so V3.4.3 MA5-hover + burst tags apply immediately
                     need_scan = True
             if need_scan:
                 # Use live Tencent quotes when in live session OR today has no archived daily_bars yet
@@ -1983,6 +2013,7 @@ def get_special_dashboard_state(
             "special_count": len(special_items),
             "special_s_grade": sum(1 for x in special_items if x.get("pattern_grade") == "S"),
             "burst_count": sum(1 for x in special_items if x.get("burst_tag")),
+            "ma5_hover_count": sum(1 for x in special_items if x.get("is_ma5_hover")),
             "zt_count": sum(1 for x in special_items if x.get("trigger_type", "zt") == "zt"),
             "surge_count": sum(1 for x in special_items if x.get("trigger_type") == "surge"),
             "broken_count": sum(1 for x in special_items if x.get("trigger_type") == "broken"),

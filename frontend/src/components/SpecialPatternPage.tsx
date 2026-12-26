@@ -118,6 +118,7 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
   const [selectedIndustry, setSelectedIndustry] = useState<string>('');
   const [hideHighWave, setHideHighWave] = useState(false);
   const [onlyBurst, setOnlyBurst] = useState(false);
+  const [onlyMa5Hover, setOnlyMa5Hover] = useState(false);
   const [sspFilter, setSspFilter] = useState<'all' | 'ignite' | 'surge' | 'breakout' | 'expiring'>('all');
   const [searchKw, setSearchKw] = useState('');
   const [showDetached, setShowDetached] = useState(true);
@@ -295,6 +296,7 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
     if (selectedIndustry) list = list.filter((x) => x.industry === selectedIndustry);
     if (hideHighWave) list = list.filter((x) => !x.high_risk_pos && (x.wave_num ?? 1) < 3 && (x.runup_60d ?? 0) < 100);
     if (onlyBurst) list = list.filter((x) => Boolean(x.burst_tag));
+    if (onlyMa5Hover) list = list.filter((x) => Boolean(x.is_ma5_hover));
 
     const kw = searchKw.trim().toLowerCase();
     if (kw) {
@@ -307,7 +309,7 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
       );
     }
     return list;
-  }, [state?.special_items, specialFilter, sourceFilter, hideRef20cm, selectedIndustry, hideHighWave, onlyBurst, searchKw]);
+  }, [state?.special_items, specialFilter, sourceFilter, hideRef20cm, selectedIndustry, hideHighWave, onlyBurst, onlyMa5Hover, searchKw]);
 
   const filteredSsp = useMemo(() => {
     let list = [...(state?.ssp_items || [])];
@@ -1104,6 +1106,17 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
                           >
                             🔥 二波/博板 ({state?.summary.burst_count ?? 0})
                           </button>
+                          <button
+                            onClick={() => setOnlyMa5Hover((v) => !v)}
+                            title="只看2026全周期H1&H2双正的「沿5日线悬空蓄势」真涨停标的（全天最低≥MA5，T+1 +0.36% / T+5 +0.57% / 大面仅2.9%；强离MA5>+4% T+1 +0.85%）"
+                            className={`px-2 py-0.5 rounded-md border transition ${
+                              onlyMa5Hover
+                                ? 'bg-teal-500/25 text-teal-100 border-teal-400/60 font-semibold'
+                                : 'bg-terminal-bg/60 text-teal-300/90 border-teal-500/35 hover:bg-teal-500/15'
+                            }`}
+                          >
+                            📈 沿5日线 ({state?.summary.ma5_hover_count ?? 0})
+                          </button>
                         </div>
                         <span className="text-[11px] font-mono text-slate-400">
                           键盘 ↑/↓ 快速切图 · 命中 {filteredSpecial.length} 只
@@ -1282,6 +1295,20 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
                                       }`}
                                     >
                                       {item.burst_tag}
+                                    </span>
+                                  )}
+                                  {item.ma5_trend_tag && (
+                                    <span
+                                      title={item.ma5_trend_tip || '2026全周期实证MA5趋势信号'}
+                                      className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${
+                                        item.ma5_trend_level === 'danger'
+                                          ? 'bg-red-500/25 text-red-200 border-red-400/60'
+                                          : item.ma5_trend_level === 'elite'
+                                          ? 'bg-teal-500/22 text-teal-100 border-teal-400/55'
+                                          : 'bg-sky-500/22 text-sky-100 border-sky-400/55'
+                                      }`}
+                                    >
+                                      {item.ma5_trend_tag}
                                     </span>
                                   )}
                                   {item.is_dragon_pullback && !item.burst_tag && (
