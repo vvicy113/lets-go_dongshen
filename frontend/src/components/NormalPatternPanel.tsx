@@ -557,6 +557,18 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                 className="w-full bg-terminal-bg border border-terminal-border rounded px-2.5 py-1.5 font-mono text-slate-100"
               />
             </label>
+            <label className="space-y-1">
+              <span className="text-slate-400">最低流通市值 (亿 · V3.4)</span>
+              <input
+                type="number"
+                step="5"
+                min={0}
+                max={500}
+                value={draftCfg.min_circ_mv_yi ?? 30}
+                onChange={(e) => setDraftCfg({ ...draftCfg, min_circ_mv_yi: Number(e.target.value) })}
+                className="w-full bg-terminal-bg border border-terminal-border rounded px-2.5 py-1.5 font-mono text-slate-100"
+              />
+            </label>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-terminal-border/70 text-xs">
@@ -576,6 +588,14 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                   onChange={(e) => setDraftCfg({ ...draftCfg, ssn_remove_on_breakdown: e.target.checked })}
                 />
                 SSN 放量破位大阴（≤{draftCfg.ssn_breakdown_pct}% 跌破低点）自动淘汰
+              </label>
+              <label className="flex items-center gap-1.5 text-emerald-300 cursor-pointer" title="永久排除科创板与北交所标的（创业板20cm仍保留作主线风向参考）">
+                <input
+                  type="checkbox"
+                  checked={draftCfg.exclude_star_bse !== false}
+                  onChange={(e) => setDraftCfg({ ...draftCfg, exclude_star_bse: e.target.checked })}
+                />
+                排除科创板 / 北交所（V3.4）
               </label>
               <label className="flex items-center gap-1.5 text-cyan-300 cursor-pointer" title="同步纳入10cm主板冲高≥9%/炸板，以及20cm冲高≥17%/炸板（仅作主线参考，不进S级）">
                 <input
@@ -1005,6 +1025,29 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                                   {item.runup_60d != null ? ` +${Math.round(item.runup_60d)}%` : ''}
                                 </span>
                               )}
+                              {item.price_cap_tag &&
+                                !['常规轻盘', '常规中盘', '20cm参考'].includes(item.price_cap_tag) && (
+                                  <span
+                                    title={`V3.4 股价×市值矩阵 · 流通市值 ${item.circ_mv != null ? item.circ_mv.toFixed(1) : '--'}亿 / 股价 ${item.close?.toFixed(2)}元 · 修正 ${(item.price_cap_delta ?? 0) > 0 ? '+' : ''}${item.price_cap_delta ?? 0}分${item.price_cap_block_s ? '（锁S）' : ''}`}
+                                    className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${
+                                      item.price_cap_level === 'good'
+                                        ? 'bg-emerald-500/18 text-emerald-200 border-emerald-400/45'
+                                        : item.price_cap_level === 'danger'
+                                        ? 'bg-red-500/20 text-red-200 border-red-500/50 font-semibold'
+                                        : 'bg-orange-500/15 text-orange-200 border-orange-500/40'
+                                    }`}
+                                  >
+                                    {item.price_cap_tag}
+                                  </span>
+                                )}
+                              {item.stale_tag && (
+                                <span
+                                  title="连续两个交易日命中同一非涨停前驱锚点，V3.4滞留衰减扣分并锁S"
+                                  className="text-[10px] px-1.5 py-0.5 rounded border bg-slate-800/90 text-slate-300 border-slate-600/80"
+                                >
+                                  {item.stale_tag}
+                                </span>
+                              )}
                               {item.micro_tag && item.micro_tag !== '均衡换手' && (
                                 <span
                                   title={`分时1min微结构 · Top10大单偏度=${item.top10_vol_bias ?? '--'} · 最大3分钟量 ${item.peak_3m_time || '--'} (${item.peak_3m_ret ?? '--'}%)`}
@@ -1030,6 +1073,7 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                               <span className="font-mono">
                                 实体 <b className="text-amber-300">{item.body_pct.toFixed(1)}%</b> · 下影{' '}
                                 {(item.lower_shadow_pct ?? 0).toFixed(1)}%
+                                {item.circ_mv != null ? ` · 流通 ${item.circ_mv.toFixed(0)}亿` : ''}
                               </span>
                               <span>·</span>
                               <span className="font-mono">

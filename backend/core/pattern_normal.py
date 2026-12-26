@@ -31,8 +31,10 @@ from backend.core.pattern_special import (
 from backend.core.pattern_v32 import (
     build_trigger_candidate_pool,
     compute_intraday_micro_batch,
+    compute_price_cap_v34,
     compute_wave_position_batch,
     detect_sector_ignition_signals,
+    resolve_pit_circ_mv_map,
 )
 from backend.core.stock_utils import extract_reason_themes
 from backend.core.zt_metrics import compute_zt_derived_metrics
@@ -62,6 +64,8 @@ DEFAULT_NORMAL_CONFIG: Dict[str, Any] = {
     "max_bounce_vs_peak": 0.80,
     "min_amount_yi": 1.0,
     "exclude_st": True,
+    "exclude_star_bse": True,
+    "min_circ_mv_yi": 30.0,
     "exclude_leaky_zt": False,
     "use_projected_vol_intraday": True,
     "rollover_time": "09:15",
@@ -109,6 +113,8 @@ def save_normal_config(conn: sqlite3.Connection, patch: Dict[str, Any]) -> Dict[
     cfg["max_bounce_vs_peak"] = max(0.55, min(0.95, float(cfg["max_bounce_vs_peak"])))
     cfg["min_amount_yi"] = max(0.2, min(10.0, float(cfg["min_amount_yi"])))
     cfg["exclude_st"] = bool(cfg["exclude_st"])
+    cfg["exclude_star_bse"] = bool(cfg.get("exclude_star_bse", True))
+    cfg["min_circ_mv_yi"] = max(0.0, min(500.0, float(cfg.get("min_circ_mv_yi", 30.0))))
     cfg["exclude_leaky_zt"] = bool(cfg["exclude_leaky_zt"])
     cfg["use_projected_vol_intraday"] = bool(cfg["use_projected_vol_intraday"])
     grade_v = str(cfg.get("ssn_auto_min_grade") or "S").upper()
@@ -486,11 +492,13 @@ def evaluate_normal_candidate(
     score += float(sub_meta["base_score"])
     # 2. Board type (10cm main vs 20cm meat-grinder)
     score += 12.0 if board_type == "main" else -10.0
-    # 3. Market Cap Match (Normal favors sturdy >=150亿 cores)
-    if circ_mv >= 150.0:
-        score += 10.0
-    elif circ_mv >= 50.0:
-        score += 5.0
+    # 3. V3.4 Empirical Price × Circulating Market Cap Matrix (replaces legacy flat cap bonus)
+    pc_v34 = compute_price_cap_v34("normal", c, circ_mv, trigger_type=trigger_type, board_type=board_type)
+    score += float(pc_v34["price_cap_delta"])
+    price_cap_tag = str(pc_v34["price_cap_tag"])
+    price_cap_level = str(pc_v34["price_cap_level"])
+    price_cap_delta = float(pc_v34["price_cap_delta"])
+    price_cap_block_s = bool(pc_v34["price_cap_block_s"])
     # 4. Volume shrink purity & depth
     score += 6.0 if bounce_days == 0 else 2.0
     score += 8.0 if shrink_ratio <= 0.55 else 4.0
@@ -546,11 +554,43 @@ def evaluate_normal_candidate(
     if wi:
         score += float(wi.get("wave_delta") or 0.0)
 
+    # 10. V3.4 Non-ZT Consecutive Stagnant / Repeat Signal Decay (strictly <= target_date)
+    is_repeat_signal = False
+    stale_tag = ""
+    s_blocked_by_repeat = False
+    if trigger_type != "zt" and days_after_peak >= 2 and len(seq) >= 3:
+        yb = seq[-2]
+        yo = float(yb.get("open") or 0.0)
+        yc = float(yb.get("close") or 0.0)
+        ypc = float(yb.get("pre_close") or yo or 0.0)
+        yvol = float(yb.get("vol") or 0.0)
+        if yo > 0 and yc > 0 and ypc > 0 and yvol > 0:
+            y_body = abs(yc - yo) / ypc * 100.0
+            y_pct = float(yb.get("pct_chg") if yb.get("pct_chg") is not None else ((yc / ypc - 1.0) * 100.0))
+            if (
+                float(cfg["min_body_pct"]) <= y_body <= float(cfg["max_body_pct"])
+                and abs(y_pct) < 9.2
+                and (yvol / peak_vol) <= float(cfg["max_shrink_ratio"])
+            ):
+                is_repeat_signal = True
+                score -= 6.0
+                s_blocked_by_repeat = True
+                stale_tag = "⏳非板滞留"
+
     score = round(max(10.0, min(99.0, score)), 1)
-    # S-grade reserved for non-20cm, non-N2, non-lanban/broken-trap, non-high-risk late wave elite setups
+    regime_block_s = bool((market_regime or {}).get("regime") in ("高潮", "首冰"))
+    s_blocked_v34 = bool(
+        primary_sub == "N2"
+        or s_blocked_by_trigger
+        or high_risk_pos
+        or price_cap_block_s
+        or s_blocked_by_repeat
+        or regime_block_s
+    )
+    # S-grade reserved for non-20cm, non-N2, non-lanban/broken-trap, non-high-risk, non-price-cap-pitfall elite setups
     grade = (
         "S"
-        if (score >= 72.0 and board_type == "main" and not ref_only and primary_sub != "N2" and not s_blocked_by_trigger and not high_risk_pos)
+        if (score >= 72.0 and board_type == "main" and not ref_only and not s_blocked_v34)
         else ("A" if score >= 56.0 else "B")
     )
 
@@ -644,6 +684,13 @@ def evaluate_normal_candidate(
         "wave_tag": wave_tag,
         "wave_level": wave_level,
         "high_risk_pos": high_risk_pos,
+        "price_cap_tag": price_cap_tag,
+        "price_cap_level": price_cap_level,
+        "price_cap_delta": price_cap_delta,
+        "price_cap_block_s": price_cap_block_s,
+        "is_repeat_signal": is_repeat_signal,
+        "stale_tag": stale_tag,
+        "s_blocked_v34": s_blocked_v34,
         "micro_tag": "",
         "micro_level": "neutral",
         "top10_vol_bias": None,
@@ -658,8 +705,9 @@ def scan_normal_candidates(
     target_date: str,
     cfg: Optional[Dict[str, Any]] = None,
     use_live_quotes: bool = False,
+    pit_mv_override: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
-    """Scan all stocks hitting limit-up within `zt_lookback_days` for Normal pullback subtypes."""
+    """Scan all stocks hitting limit-up / >=9% surge / broken board within `zt_lookback_days` for Normal pullback subtypes."""
     t0 = time.time()
     c = cfg or get_normal_config(conn)
     lookback = int(c["zt_lookback_days"])
@@ -675,6 +723,7 @@ def scan_normal_candidates(
         zt_dates=zt_dates,
         target_date=target_date,
         exclude_st=bool(c.get("exclude_st", True)),
+        exclude_star_bse=bool(c.get("exclude_star_bse", True)),
         include_surge_broken=bool(c.get("include_surge_broken", True)),
         surge_10cm_min_pct=float(c.get("surge_10cm_min_pct", 9.0)),
         surge_20cm_min_pct=float(c.get("surge_20cm_min_pct", 17.0)),
@@ -733,6 +782,8 @@ def scan_normal_candidates(
     hot_themes = _get_hot_themes_3d(conn, target_date)
     top3_inds = get_top3_hot_industries_3d(conn, target_date)
     regime_info = get_point_in_time_market_regime(conn, target_date, use_live_quotes=use_live_quotes)
+    pit_mv_map = pit_mv_override if pit_mv_override is not None else resolve_pit_circ_mv_map(conn, codes, target_date)
+    min_mv_yi = float(c.get("min_circ_mv_yi", 30.0))
     wave_map = compute_wave_position_batch(
         conn,
         codes,
@@ -741,9 +792,17 @@ def scan_normal_candidates(
         live_quote_map=live_quote_map if use_live_quotes else None,
     )
     matches: List[Dict[str, Any]] = []
+    filtered_small_cap_cnt = 0
     for code, zinfo in zt_map.items():
         blist = by_code.get(code)
         if not blist:
+            continue
+        lq_mv = float((live_quote_map.get(code) or {}).get("circ_mv") or 0.0) if use_live_quotes else 0.0
+        eff_mv = lq_mv if lq_mv > 0 else float(pit_mv_map.get(code) or zinfo.get("circ_mv") or 0.0)
+        if eff_mv > 0:
+            zinfo["circ_mv"] = round(eff_mv, 2)
+        if min_mv_yi > 0 and 0 < eff_mv < min_mv_yi:
+            filtered_small_cap_cnt += 1
             continue
         is_live_b = bool(use_live_quotes and code in live_quote_map)
         m = evaluate_normal_candidate(
@@ -788,9 +847,7 @@ def scan_normal_candidates(
                         new_sc >= 72.0
                         and m["board_type"] == "main"
                         and not m.get("ref_only")
-                        and m.get("subtype_code") != "N2"
-                        and m.get("zt_quality_tag") not in ("放量烂板", "冲高回落", "炸板深套", "炸板分歧")
-                        and not m.get("high_risk_pos")
+                        and not m.get("s_blocked_v34")
                         and not m.get("fishing_line")
                     )
                     else ("A" if new_sc >= 56.0 else "B")
@@ -801,6 +858,7 @@ def scan_normal_candidates(
     return {
         "trade_date": target_date,
         "candidate_count": len(codes),
+        "filtered_small_cap_count": filtered_small_cap_cnt,
         "matches": matches,
         "live_quotes": live_quote_map,
         "vol_progress_ratio": round(vol_progress, 3),
@@ -866,6 +924,12 @@ def _build_normal_meta(m: Dict[str, Any]) -> Dict[str, Any]:
         "wave_tag": m.get("wave_tag"),
         "wave_level": m.get("wave_level"),
         "high_risk_pos": m.get("high_risk_pos"),
+        "price_cap_tag": m.get("price_cap_tag", ""),
+        "price_cap_level": m.get("price_cap_level", "neutral"),
+        "price_cap_delta": m.get("price_cap_delta", 0.0),
+        "price_cap_block_s": m.get("price_cap_block_s", False),
+        "is_repeat_signal": m.get("is_repeat_signal", False),
+        "stale_tag": m.get("stale_tag", ""),
         "micro_tag": m.get("micro_tag"),
         "micro_level": m.get("micro_level"),
         "top10_vol_bias": m.get("top10_vol_bias"),
@@ -1533,7 +1597,7 @@ def get_normal_dashboard_state(
             ).fetchall()
             if not cur_rows:
                 need_scan = True
-            elif cfg.get("include_surge_broken", True) and not any('"trigger_type"' in (r["meta_json"] or "") for r in cur_rows):
+            elif not any('"price_cap_tag"' in (r["meta_json"] or "") for r in cur_rows):
                 need_scan = True
         if need_scan:
             bar_cnt = conn.execute("SELECT COUNT(*) FROM daily_bars WHERE trade_date=?", (target_date,)).fetchone()[0]

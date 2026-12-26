@@ -722,6 +722,18 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
                 className="w-full bg-terminal-bg border border-terminal-border rounded px-2.5 py-1.5 font-mono text-slate-100"
               />
             </label>
+            <label className="space-y-1">
+              <span className="text-slate-400">最低流通市值 (亿 · V3.4)</span>
+              <input
+                type="number"
+                step="5"
+                min={0}
+                max={500}
+                value={draftCfg.min_circ_mv_yi ?? 30}
+                onChange={(e) => setDraftCfg({ ...draftCfg, min_circ_mv_yi: Number(e.target.value) })}
+                className="w-full bg-terminal-bg border border-terminal-border rounded px-2.5 py-1.5 font-mono text-slate-100"
+              />
+            </label>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-terminal-border/70 text-xs">
@@ -749,6 +761,14 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
                   onChange={(e) => setDraftCfg({ ...draftCfg, exclude_st: e.target.checked })}
                 />
                 排除 ST/*ST
+              </label>
+              <label className="flex items-center gap-1.5 text-emerald-300 cursor-pointer" title="永久排除科创板与北交所标的（创业板20cm仍保留作主线风向参考）">
+                <input
+                  type="checkbox"
+                  checked={draftCfg.exclude_star_bse !== false}
+                  onChange={(e) => setDraftCfg({ ...draftCfg, exclude_star_bse: e.target.checked })}
+                />
+                排除科创板 / 北交所（V3.4）
               </label>
               <label className="flex items-center gap-1.5 text-cyan-300 cursor-pointer" title="同步纳入10cm主板冲高≥9%/炸板，以及20cm冲高≥17%/炸板（仅作主线参考，不进S级）">
                 <input
@@ -1182,6 +1202,29 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
                                       {item.runup_60d != null ? ` +${Math.round(item.runup_60d)}%` : ''}
                                     </span>
                                   )}
+                                  {item.price_cap_tag &&
+                                    !['常规轻盘', '常规中盘', '20cm参考'].includes(item.price_cap_tag) && (
+                                      <span
+                                        title={`V3.4 股价×市值矩阵 · 流通市值 ${item.circ_mv != null ? item.circ_mv.toFixed(1) : '--'}亿 / 股价 ${item.close?.toFixed(2)}元 · 修正 ${(item.price_cap_delta ?? 0) > 0 ? '+' : ''}${item.price_cap_delta ?? 0}分${item.price_cap_block_s ? '（锁S）' : ''}`}
+                                        className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${
+                                          item.price_cap_level === 'good'
+                                            ? 'bg-amber-500/18 text-amber-200 border-amber-400/45'
+                                            : item.price_cap_level === 'danger'
+                                            ? 'bg-red-500/20 text-red-200 border-red-500/50 font-semibold'
+                                            : 'bg-orange-500/15 text-orange-200 border-orange-500/40'
+                                        }`}
+                                      >
+                                        {item.price_cap_tag}
+                                      </span>
+                                    )}
+                                  {item.stale_tag && (
+                                    <span
+                                      title="连续两个交易日命中同一前驱锚点，V3.4滞留衰减扣分"
+                                      className="text-[10px] px-1.5 py-0.5 rounded border bg-slate-800/90 text-slate-300 border-slate-600/80"
+                                    >
+                                      {item.stale_tag}
+                                    </span>
+                                  )}
                                   {item.is_dragon_pullback && (
                                     <span className="text-[10px] px-1.5 py-0.5 rounded border bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-500/45 font-semibold">
                                       🐉龙回头
@@ -1212,6 +1255,7 @@ export const SpecialPatternPage: React.FC<SpecialPatternPageProps> = ({
                                   <span className="font-mono">
                                     实体 <b className="text-amber-300">{item.body_pct.toFixed(2)}%</b> · 振幅{' '}
                                     {(item.amp_pct ?? 0).toFixed(1)}%
+                                    {item.circ_mv != null ? ` · 流通 ${item.circ_mv.toFixed(0)}亿` : ''}
                                   </span>
                                   <span>·</span>
                                   <span className="font-mono">

@@ -946,6 +946,8 @@ export interface SpecialPatternConfig {
   min_days_after_peak: number;
   use_projected_vol_intraday: boolean;
   exclude_st: boolean;
+  exclude_star_bse?: boolean;
+  min_circ_mv_yi?: number;
   open_time: string;
   close_rollover_time: string;
   ssp_expire_zt_days: number;
@@ -1065,6 +1067,12 @@ export interface SpecialPatternItem {
   wave_level?: 'good' | 'neutral' | 'warn' | 'danger' | string;
   high_risk_pos?: boolean;
   is_dragon_pullback?: boolean;
+  price_cap_tag?: string;
+  price_cap_level?: 'good' | 'neutral' | 'warn' | 'danger' | string;
+  price_cap_delta?: number;
+  price_cap_block_s?: boolean;
+  is_repeat_signal?: boolean;
+  stale_tag?: string;
   micro_tag?: string;
   micro_level?: 'good' | 'neutral' | 'warn' | 'danger' | string;
   top10_vol_bias?: number | null;
@@ -1260,6 +1268,8 @@ export interface NormalPatternConfig {
   max_bounce_vs_peak: number;
   min_amount_yi: number;
   exclude_st: boolean;
+  exclude_star_bse?: boolean;
+  min_circ_mv_yi?: number;
   exclude_leaky_zt: boolean;
   use_projected_vol_intraday: boolean;
   rollover_time: string;
@@ -1363,6 +1373,12 @@ export interface NormalPatternItem {
   wave_tag?: string;
   wave_level?: 'good' | 'neutral' | 'warn' | 'danger' | string;
   high_risk_pos?: boolean;
+  price_cap_tag?: string;
+  price_cap_level?: 'good' | 'neutral' | 'warn' | 'danger' | string;
+  price_cap_delta?: number;
+  price_cap_block_s?: boolean;
+  is_repeat_signal?: boolean;
+  stale_tag?: string;
   micro_tag?: string;
   micro_level?: 'good' | 'neutral' | 'warn' | 'danger' | string;
   top10_vol_bias?: number | null;

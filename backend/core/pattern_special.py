@@ -25,8 +25,10 @@ from backend.core.live_market import _estimate_volume_progress_ratio, get_market
 from backend.core.pattern_v32 import (
     build_trigger_candidate_pool,
     compute_intraday_micro_batch,
+    compute_price_cap_v34,
     compute_wave_position_batch,
     detect_sector_ignition_signals,
+    resolve_pit_circ_mv_map,
 )
 from backend.core.stock_utils import extract_reason_themes
 from backend.core.zt_metrics import compute_zt_derived_metrics
@@ -47,6 +49,8 @@ DEFAULT_SPECIAL_CONFIG: Dict[str, Any] = {
     "min_days_after_peak": 1,
     "use_projected_vol_intraday": True,
     "exclude_st": True,
+    "exclude_star_bse": True,
+    "min_circ_mv_yi": 30.0,
     "open_time": "14:00",
     "close_rollover_time": "09:15",
     "ssp_expire_zt_days": 10,
@@ -92,6 +96,8 @@ def save_special_config(conn: sqlite3.Connection, patch: Dict[str, Any]) -> Dict
     cfg["ssp_breakdown_pct"] = max(-15.0, min(-1.0, float(cfg["ssp_breakdown_pct"])))
     cfg["use_projected_vol_intraday"] = bool(cfg["use_projected_vol_intraday"])
     cfg["exclude_st"] = bool(cfg["exclude_st"])
+    cfg["exclude_star_bse"] = bool(cfg.get("exclude_star_bse", True))
+    cfg["min_circ_mv_yi"] = max(0.0, min(500.0, float(cfg.get("min_circ_mv_yi", 30.0))))
     cfg["ssp_remove_on_breakdown"] = bool(cfg["ssp_remove_on_breakdown"])
     cfg["allow_early_preview"] = bool(cfg["allow_early_preview"])
     cfg["include_surge_broken"] = bool(cfg.get("include_surge_broken", True))
@@ -279,14 +285,51 @@ def get_point_in_time_market_regime(
             "tip": "等待当日涨停数统计",
         }
     if zt_cnt < 40:
+        # V3.4 Empirical Ice Sub-Regimes (2026 full-year 238d audit):
+        #   - 周五冰点 (n=233): Special T+1 +0.56% (59.7% win, 6.0% big-loss, T+2 +2.41%) -> +10
+        #   - 周内连冰≥2日 (n=136): Special T+1 +0.56% (52.9% win, high +3.39%) -> +6
+        #   - 周内首冰第1日 (n=519): Special -0.68% (19.5% big-loss), Normal -0.83% -> hard knife guard (-10 / -14)
+        try:
+            is_friday = datetime.date.fromisoformat(target_date).weekday() == 4
+        except Exception:
+            is_friday = False
+        prev_zt_cnt: Optional[int] = None
+        prev_dates = _get_trading_dates_up_to(conn, target_date, limit=2)
+        if len(prev_dates) >= 2 and prev_dates[-1] == target_date:
+            p_row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM limit_up_records WHERE trade_date = ? AND is_st = 0",
+                (prev_dates[-2],),
+            ).fetchone()
+            if p_row and int(p_row["cnt"] or 0) > 0:
+                prev_zt_cnt = int(p_row["cnt"])
+        if is_friday:
+            return {
+                "zt_cnt": zt_cnt,
+                "regime": "冰点(周五)",
+                "light": "blue",
+                "label": f"周五冰点 ({zt_cnt}板)",
+                "special_delta": 10.0,
+                "normal_delta": -8.0,
+                "tip": "周五冰点(胜率59.7%/T+2 +2.41%)，Special可择优博周一修复；Normal仍控仓",
+            }
+        if prev_zt_cnt is not None and prev_zt_cnt < 40:
+            return {
+                "zt_cnt": zt_cnt,
+                "regime": "连冰",
+                "light": "blue",
+                "label": f"连冰修复 ({zt_cnt}板)",
+                "special_delta": 6.0,
+                "normal_delta": -8.0,
+                "tip": "连续≥2日冰点，Special隔日反抽强(+0.56%/均高+3.39%)宜T+1冲高兑现；Normal控仓",
+            }
         return {
             "zt_cnt": zt_cnt,
-            "regime": "冰点",
-            "light": "blue",
-            "label": f"冰点水位 ({zt_cnt}板)",
-            "special_delta": 0.0,
-            "normal_delta": -10.0,
-            "tip": "冰点忌抄 Normal(T+1 -0.44%)；Special 可防错杀看 T+2(+0.42%)",
+            "regime": "首冰",
+            "light": "red",
+            "label": f"首冰防刀 ({zt_cnt}板)",
+            "special_delta": -10.0,
+            "normal_delta": -14.0,
+            "tip": "退潮首日冰点极易惯性下杀(Special -0.68%/Normal -0.83%)，严禁左侧接飞刀！",
         }
     if zt_cnt <= 75:
         return {
@@ -504,18 +547,20 @@ def evaluate_doji_candidate(
     if 2 <= days_after_peak <= 5:
         score += 4.0
 
-    # (5) Cap match (Special favors lighter floats <50亿)
-    if 0 < circ_mv < 50.0:
-        score += 7.0
-    elif 50.0 <= circ_mv < 150.0:
-        score += 3.0
+    # (5) V3.4 Empirical Price × Circulating Market Cap Matrix (replaces legacy flat cap bonus)
+    trigger_type = str(zt_info.get("trigger_type") or "zt")
+    pc_v34 = compute_price_cap_v34("special", c, circ_mv, trigger_type=trigger_type, board_type=board_type)
+    score += float(pc_v34["price_cap_delta"])
+    price_cap_tag = str(pc_v34["price_cap_tag"])
+    price_cap_level = str(pc_v34["price_cap_level"])
+    price_cap_delta = float(pc_v34["price_cap_delta"])
+    price_cap_block_s = bool(pc_v34["price_cap_block_s"])
 
     # (6) Strict point-in-time Top-3 hot industry resonance
     if in_top3:
         score += 8.0
 
     # (7) Prior trigger quality metrics (ZT seal anatomy vs V3.3 surge/broken-board empirical calibration)
-    trigger_type = str(zt_info.get("trigger_type") or "zt")
     trigger_label = str(zt_info.get("trigger_label") or ("20cm涨停·参考" if board_type != "main" else "涨停"))
     trigger_high_pct = zt_info.get("trigger_high_pct")
     trigger_close_pct = zt_info.get("trigger_close_pct")
@@ -577,7 +622,7 @@ def evaluate_doji_candidate(
             zt_qtag = "炸板深套"
             score -= 10.0
             s_blocked_by_trigger = True
-        elif reg_name == "冰点" and pre_runup < 50.0:
+        elif reg_name in ("冰点(周五)", "连冰", "冰点") and pre_runup < 50.0:
             zt_qtag = "冰点错杀炸板"
             score += 4.0
         else:
@@ -603,11 +648,44 @@ def evaluate_doji_candidate(
         score -= 8.0
     is_dragon_pullback = bool(3 <= max_lb_10d <= 4 and runup_60d < 60.0 and board_type == "main")
 
+    # (10) V3.4 Consecutive Stagnant / Repeat Signal Decay (strictly <= target_date, zero extra SQL)
+    is_repeat_signal = False
+    stale_tag = ""
+    s_blocked_by_repeat = False
+    if days_after_peak >= 2 and len(seq) >= 3:
+        yb = seq[-2]
+        yo = float(yb.get("open") or 0.0)
+        yh = float(yb.get("high") or 0.0)
+        yl = float(yb.get("low") or 0.0)
+        yc = float(yb.get("close") or 0.0)
+        ypc = float(yb.get("pre_close") or yo or 0.0)
+        yvol = float(yb.get("vol") or 0.0)
+        if yo > 0 and yc > 0 and ypc > 0 and yvol > 0:
+            y_body = abs(yc - yo) / ypc * 100.0
+            y_amp = ((yh - yl) / ypc * 100.0) if (yh >= yl and yl > 0) else 0.0
+            y_pct = float(yb.get("pct_chg") if yb.get("pct_chg") is not None else ((yc / ypc - 1.0) * 100.0))
+            if (
+                y_body < float(cfg["max_body_pct"])
+                and y_amp >= float(cfg["min_amp_pct"])
+                and abs(y_pct) < 9.5
+                and (yvol / peak_vol) <= float(cfg["max_shrink_ratio"])
+            ):
+                is_repeat_signal = True
+                if trigger_type != "zt":
+                    score -= 7.0
+                    s_blocked_by_repeat = True
+                    stale_tag = "⏳非板滞留"
+                else:
+                    score -= 3.0
+                    stale_tag = "⏳连星滞留"
+
     score = round(max(10.0, min(99.0, score)), 1)
+    regime_block_s = bool((market_regime or {}).get("regime") == "高潮")
+    s_blocked_v34 = bool(s_blocked_by_trigger or high_risk_pos or price_cap_block_s or s_blocked_by_repeat or regime_block_s)
     # S-grade reserved for elite 10cm main-board setups (20cm is always ref_only, never S!)
     grade = (
         "S"
-        if (score >= 76.0 and board_type == "main" and not ref_only and not s_blocked_by_trigger and not high_risk_pos)
+        if (score >= 76.0 and board_type == "main" and not ref_only and not s_blocked_v34)
         else ("A" if score >= 58.0 else "B")
     )
 
@@ -702,6 +780,13 @@ def evaluate_doji_candidate(
         "wave_level": wave_level,
         "high_risk_pos": high_risk_pos,
         "is_dragon_pullback": is_dragon_pullback,
+        "price_cap_tag": price_cap_tag,
+        "price_cap_level": price_cap_level,
+        "price_cap_delta": price_cap_delta,
+        "price_cap_block_s": price_cap_block_s,
+        "is_repeat_signal": is_repeat_signal,
+        "stale_tag": stale_tag,
+        "s_blocked_v34": s_blocked_v34,
         "micro_tag": "",
         "micro_level": "neutral",
         "top10_vol_bias": None,
@@ -716,11 +801,11 @@ def scan_special_candidates(
     target_date: str,
     cfg: Optional[Dict[str, Any]] = None,
     use_live_quotes: bool = False,
+    pit_mv_override: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
     """
-    Scan ALL stocks that hit limit-up within the past `zt_lookback_days` trading days for `target_date`.
-    When `use_live_quotes=True`, fetches real-time Tencent quotes for the ~400 candidate stocks in ~0.35s
-    and stitches today's live candle on top of historical daily_bars!
+    Scan ALL stocks that hit limit-up / >=9% surge / broken board within `zt_lookback_days` for `target_date`.
+    Applies V3.4 universe rules (excl. ST / STAR / BSE / <30亿 circ_mv) and Price × CircMV scoring.
     """
     t0 = time.time()
     c = cfg or get_special_config(conn)
@@ -740,6 +825,7 @@ def scan_special_candidates(
         zt_dates=zt_dates,
         target_date=target_date,
         exclude_st=bool(c.get("exclude_st", True)),
+        exclude_star_bse=bool(c.get("exclude_star_bse", True)),
         include_surge_broken=bool(c.get("include_surge_broken", True)),
         surge_10cm_min_pct=float(c.get("surge_10cm_min_pct", 9.0)),
         surge_20cm_min_pct=float(c.get("surge_20cm_min_pct", 17.0)),
@@ -799,6 +885,8 @@ def scan_special_candidates(
 
     top3_inds = get_top3_hot_industries_3d(conn, target_date)
     regime_info = get_point_in_time_market_regime(conn, target_date, use_live_quotes=use_live_quotes)
+    pit_mv_map = pit_mv_override if pit_mv_override is not None else resolve_pit_circ_mv_map(conn, codes, target_date)
+    min_mv_yi = float(c.get("min_circ_mv_yi", 30.0))
     wave_map = compute_wave_position_batch(
         conn,
         codes,
@@ -808,9 +896,18 @@ def scan_special_candidates(
     )
 
     matches: List[Dict[str, Any]] = []
+    filtered_small_cap_cnt = 0
     for code, zinfo in zt_map.items():
         blist = by_code.get(code)
         if not blist:
+            continue
+        # Resolve point-in-time circ_mv (live quote > override/daily_basic_ext > static fallback)
+        lq_mv = float((live_quote_map.get(code) or {}).get("circ_mv") or 0.0) if use_live_quotes else 0.0
+        eff_mv = lq_mv if lq_mv > 0 else float(pit_mv_map.get(code) or zinfo.get("circ_mv") or 0.0)
+        if eff_mv > 0:
+            zinfo["circ_mv"] = round(eff_mv, 2)
+        if min_mv_yi > 0 and 0 < eff_mv < min_mv_yi:
+            filtered_small_cap_cnt += 1
             continue
         # Only mark as live_bar if quote actually came from Tencent intraday stream
         is_live_b = bool(use_live_quotes and code in live_quote_map)
@@ -855,8 +952,7 @@ def scan_special_candidates(
                         new_sc >= 76.0
                         and m["board_type"] == "main"
                         and not m.get("ref_only")
-                        and m.get("zt_quality_tag") not in ("放量烂板", "冲高回落", "炸板深套", "炸板分歧")
-                        and not m.get("high_risk_pos")
+                        and not m.get("s_blocked_v34")
                         and not m.get("fishing_line")
                     )
                     else ("A" if new_sc >= 58.0 else "B")
@@ -867,6 +963,7 @@ def scan_special_candidates(
     return {
         "trade_date": target_date,
         "candidate_count": len(codes),
+        "filtered_small_cap_count": filtered_small_cap_cnt,
         "matches": matches,
         "live_quotes": live_quote_map,
         "vol_progress_ratio": round(vol_progress, 3),
@@ -960,6 +1057,12 @@ def persist_special_scan(
             "wave_level": m.get("wave_level"),
             "high_risk_pos": m.get("high_risk_pos"),
             "is_dragon_pullback": m.get("is_dragon_pullback"),
+            "price_cap_tag": m.get("price_cap_tag", ""),
+            "price_cap_level": m.get("price_cap_level", "neutral"),
+            "price_cap_delta": m.get("price_cap_delta", 0.0),
+            "price_cap_block_s": m.get("price_cap_block_s", False),
+            "is_repeat_signal": m.get("is_repeat_signal", False),
+            "stale_tag": m.get("stale_tag", ""),
             "micro_tag": m.get("micro_tag"),
             "micro_level": m.get("micro_level"),
             "top10_vol_bias": m.get("top10_vol_bias"),
@@ -1562,8 +1665,8 @@ def get_special_dashboard_state(
                 ).fetchall()
                 if not cur_rows:
                     need_scan = True
-                elif cfg.get("include_surge_broken", True) and not any('"trigger_type"' in (r["meta_json"] or "") for r in cur_rows):
-                    # Auto-refresh stale pre-V3.3 persisted snapshot once so surge/broken triggers appear immediately
+                elif not any('"price_cap_tag"' in (r["meta_json"] or "") for r in cur_rows):
+                    # Auto-refresh stale pre-V3.4 persisted snapshot once so V3.4 price×cap & >=30亿 rules apply immediately
                     need_scan = True
             if need_scan:
                 # Use live Tencent quotes when in live session OR today has no archived daily_bars yet

@@ -663,6 +663,124 @@ def scan_dragon_pullback_watchlist(
     }
 
 
+def compute_price_cap_v34(
+    strategy: str,
+    close_price: float,
+    circ_mv: float,
+    trigger_type: str = "zt",
+    board_type: str = "main",
+) -> Dict[str, Any]:
+    """
+    V3.4 Empirical Price × Circulating Market Cap Matrix (strictly zero-look-ahead, calibrated on 2026 full year).
+      - Special: Barbell structure favoring 5~10元 × 30~100亿 light stars & ≥50元 × (50~100亿 or ≥200亿真涨停);
+                 penalizing & S-blocking <2元, 10~20元×≥100亿, 20~30元×50~200亿, 100~200亿 weak zone, and ≥200亿 non-ZT.
+      - Normal:  Monotonic ladder favoring ≥100亿/≥200亿 mid/high-price cores & 30~100亿 × 20~30元 growth弾射;
+                 penalizing & S-blocking <3元, 30~50亿×<10元, 50~100亿×≥30元, and 100~200亿×<10元 weak zone.
+    """
+    if board_type != "main":
+        return {
+            "price_cap_delta": 0.0,
+            "price_cap_tag": "20cm参考",
+            "price_cap_level": "neutral",
+            "price_cap_block_s": True,
+        }
+
+    p = float(close_price or 0.0)
+    mv = float(circ_mv or 0.0)
+    if p <= 0 or mv <= 0:
+        return {
+            "price_cap_delta": 0.0,
+            "price_cap_tag": "",
+            "price_cap_level": "neutral",
+            "price_cap_block_s": False,
+        }
+
+    if strategy == "special":
+        if p < 2.0:
+            return {"price_cap_delta": -8.0, "price_cap_tag": "⚠️<2元死水", "price_cap_level": "danger", "price_cap_block_s": True}
+        if mv >= 200.0 and trigger_type != "zt":
+            return {"price_cap_delta": -5.0, "price_cap_tag": "⚠️大盘非板试盘", "price_cap_level": "warn", "price_cap_block_s": True}
+        if mv >= 200.0 and p < 5.0:
+            return {"price_cap_delta": -6.0, "price_cap_tag": "⚠️大盘低价死水", "price_cap_level": "danger", "price_cap_block_s": True}
+        if 10.0 <= p < 20.0 and mv >= 100.0:
+            return {"price_cap_delta": -7.0, "price_cap_tag": "⚠️中价大盘洼地", "price_cap_level": "danger", "price_cap_block_s": True}
+        if 20.0 <= p < 30.0 and 50.0 <= mv < 200.0:
+            return {"price_cap_delta": -8.0, "price_cap_tag": "⚠️中价洼地", "price_cap_level": "danger", "price_cap_block_s": True}
+        if 100.0 <= mv < 200.0:
+            return {"price_cap_delta": -4.0, "price_cap_tag": "⚠️百亿Special弱区", "price_cap_level": "warn", "price_cap_block_s": True}
+        if p >= 50.0 and ((50.0 <= mv < 100.0) or (mv >= 200.0 and trigger_type == "zt")):
+            return {"price_cap_delta": 10.0, "price_cap_tag": "🚀高价奇兵星", "price_cap_level": "good", "price_cap_block_s": False}
+        if 5.0 <= p < 10.0 and 30.0 <= mv < 100.0:
+            d = 9.0 if (40.0 <= mv < 50.0) else 7.5
+            return {"price_cap_delta": d, "price_cap_tag": "🎯轻盘稳星", "price_cap_level": "good", "price_cap_block_s": False}
+        if 3.0 <= p < 5.0 and 30.0 <= mv < 50.0:
+            return {"price_cap_delta": 5.5, "price_cap_tag": "🎯低价稳星", "price_cap_level": "good", "price_cap_block_s": False}
+        if 30.0 <= p < 50.0 and ((50.0 <= mv < 100.0) or (mv >= 200.0 and trigger_type == "zt")):
+            return {"price_cap_delta": 5.0, "price_cap_tag": "✨高价星", "price_cap_level": "good", "price_cap_block_s": False}
+        if 30.0 <= mv < 50.0:
+            return {"price_cap_delta": 3.0, "price_cap_tag": "常规轻盘", "price_cap_level": "neutral", "price_cap_block_s": False}
+        if 50.0 <= mv < 100.0:
+            return {"price_cap_delta": 2.0, "price_cap_tag": "常规中盘", "price_cap_level": "neutral", "price_cap_block_s": False}
+        return {"price_cap_delta": 0.0, "price_cap_tag": "", "price_cap_level": "neutral", "price_cap_block_s": False}
+
+    # Normal strategy
+    if p < 3.0:
+        return {"price_cap_delta": -20.0, "price_cap_tag": "❌<3元禁碰", "price_cap_level": "danger", "price_cap_block_s": True}
+    if mv >= 200.0:
+        if p >= 50.0:
+            return {"price_cap_delta": 16.0, "price_cap_tag": "🏛️200亿+超高价中军", "price_cap_level": "good", "price_cap_block_s": False}
+        if (30.0 <= p < 50.0) or (5.0 <= p < 10.0):
+            return {"price_cap_delta": 14.0, "price_cap_tag": "🏛️200亿+核心中军", "price_cap_level": "good", "price_cap_block_s": False}
+        return {"price_cap_delta": 10.0, "price_cap_tag": "🏛️200亿+大中军", "price_cap_level": "good", "price_cap_block_s": False}
+    if 100.0 <= mv < 200.0:
+        if p >= 50.0:
+            return {"price_cap_delta": 14.0, "price_cap_tag": "🏛️百亿高价中军", "price_cap_level": "good", "price_cap_block_s": False}
+        if 20.0 <= p < 50.0:
+            return {"price_cap_delta": 12.0, "price_cap_tag": "🏛️百亿中高价中军", "price_cap_level": "good", "price_cap_block_s": False}
+        if 10.0 <= p < 20.0:
+            return {"price_cap_delta": 8.0, "price_cap_tag": "🏛️百亿中军", "price_cap_level": "good", "price_cap_block_s": False}
+        return {"price_cap_delta": -4.0, "price_cap_tag": "⚠️百亿低价弱区", "price_cap_level": "warn", "price_cap_block_s": True}
+    if 30.0 <= mv < 100.0 and 20.0 <= p < 30.0:
+        return {"price_cap_delta": 9.0, "price_cap_tag": "⚡中价成长弹射", "price_cap_level": "good", "price_cap_block_s": False}
+    if 30.0 <= mv < 50.0 and p < 10.0:
+        return {"price_cap_delta": -8.0, "price_cap_tag": "⚠️小盘低价回调坑", "price_cap_level": "danger", "price_cap_block_s": True}
+    if 50.0 <= mv < 100.0 and p >= 30.0:
+        return {"price_cap_delta": -5.0, "price_cap_tag": "⚠️中盘高价波动", "price_cap_level": "warn", "price_cap_block_s": True}
+    if 50.0 <= mv < 100.0:
+        return {"price_cap_delta": 3.0, "price_cap_tag": "常规中盘", "price_cap_level": "neutral", "price_cap_block_s": False}
+    return {"price_cap_delta": 0.0, "price_cap_tag": "常规轻盘", "price_cap_level": "neutral", "price_cap_block_s": False}
+
+
+def resolve_pit_circ_mv_map(
+    conn: sqlite3.Connection,
+    codes: List[str],
+    target_date: str,
+) -> Dict[str, float]:
+    """Batch-resolve point-in-time circulating market cap (亿元) from daily_basic_ext strictly <= target_date (within 7d)."""
+    clean = sorted({c for c in codes if c})
+    if not clean:
+        return {}
+    try:
+        min_d = (datetime.date.fromisoformat(target_date) - datetime.timedelta(days=10)).isoformat()
+    except Exception:
+        min_d = target_date
+    c_ph = ",".join("?" for _ in clean)
+    out: Dict[str, float] = {}
+    for r in conn.execute(
+        f"""
+        SELECT ts_code, trade_date, circ_mv
+        FROM daily_basic_ext
+        WHERE trade_date >= ? AND trade_date <= ? AND ts_code IN ({c_ph}) AND circ_mv IS NOT NULL AND circ_mv > 0
+        ORDER BY trade_date DESC
+        """,
+        [min_d, target_date, *clean],
+    ).fetchall():
+        tc = r["ts_code"]
+        if tc not in out:
+            out[tc] = round(float(r["circ_mv"]), 2)
+    return out
+
+
 def _trigger_display_label(trigger_type: str, board_type: str, high_pct: Optional[float] = None) -> str:
     is_20 = board_type in ("chinext", "star")
     if trigger_type == "zt":
@@ -679,6 +797,7 @@ def build_trigger_candidate_pool(
     zt_dates: List[str],
     target_date: str,
     exclude_st: bool = True,
+    exclude_star_bse: bool = True,
     include_surge_broken: bool = True,
     surge_10cm_min_pct: float = 9.0,
     surge_20cm_min_pct: float = 17.0,
@@ -721,6 +840,8 @@ def build_trigger_candidate_pool(
     for r in zt_rows:
         item = dict(r)
         bt = str(item.get("board_type") or "main")
+        if exclude_star_bse and bt in ("star", "bse"):
+            continue
         item["trigger_type"] = "zt"
         item["trigger_label"] = _trigger_display_label("zt", bt)
         item["trigger_high_pct"] = None
@@ -826,12 +947,13 @@ def build_trigger_candidate_pool(
             if exclude_st and (int(r["sb_is_st"] or 0) == 1 or "ST" in str(r["name"] or "").upper()):
                 continue
             bt = str(r["board_type"] or "main")
-            if bt == "bse":
+            if bt == "bse" or (exclude_star_bse and bt == "star"):
                 continue
             zb_pairs[(r["ts_code"], r["trade_date"])] = dict(r)
 
         # Query strong intraday surges in daily_bars (10cm >=9% OR 20cm >=17%) + all broken_board bars
         st_sb_clause = "AND sb.is_st = 0" if exclude_st else ""
+        allowed_boards_sql = "('main', 'chinext')" if exclude_star_bse else "('main', 'chinext', 'star')"
         pulse_by_code: Dict[str, Dict[str, Any]] = {}
         for r in conn.execute(
             f"""
@@ -841,7 +963,7 @@ def build_trigger_candidate_pool(
             JOIN stock_basic sb ON d.ts_code = sb.ts_code
             WHERE d.trade_date IN ({p_ph})
               {st_sb_clause}
-              AND sb.board IN ('main', 'chinext', 'star')
+              AND sb.board IN {allowed_boards_sql}
               AND d.pre_close > 0
               AND (
                 (sb.board = 'main' AND d.high >= d.pre_close * ?)
