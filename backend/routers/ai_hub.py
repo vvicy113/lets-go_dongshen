@@ -13,6 +13,7 @@ from backend.core.ai_hub import (
     run_batch_stock_checkup,
     run_d1_zt_auction_scan,
 )
+from backend.core.ladder_cluster import get_multidim_ladder_clusters
 from backend.db.sqlite import db_session
 
 router = APIRouter(prefix="/api/ai-hub", tags=["ai-hub"])
@@ -112,4 +113,22 @@ def api_ai_hub_auction_scan(
             include_20cm=include_20cm,
             include_small_cap=include_small_cap,
             include_context=include_context,
+        )
+
+
+@router.get("/ladder/clusters")
+def api_ai_hub_ladder_clusters(
+    trade_date: Optional[str] = Query(None, description="可选交易日 YYYY-MM-DD"),
+    live: Optional[bool] = Query(None),
+    include_st: bool = Query(False),
+    lookback_lhb_days: int = Query(3, ge=1, le=5, description="游资同席关联回溯交易日数(默认3日)"),
+):
+    """V3.4.4 Multi-Dimensional Limit-Up Ladder Clustering (Theme × Hot-Money × Name-Meme × Event × Bridges)."""
+    with db_session() as conn:
+        return get_multidim_ladder_clusters(
+            conn,
+            trade_date=trade_date,
+            live=live,
+            include_st=include_st,
+            lookback_lhb_days=lookback_lhb_days,
         )

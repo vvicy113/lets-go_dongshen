@@ -1965,3 +1965,132 @@ export interface D1AuctionScanResponse {
   } | null;
   elapsed_ms: number;
 }
+
+export interface LadderClusterMember {
+  ts_code: string;
+  name: string;
+  lianban_days: number;
+  industry: string;
+  board_type: string;
+  is_20cm: boolean;
+  first_seal_hhmm: string;
+  seal_style: string;
+  seal_amount_wan: number | null;
+  circ_mv: number | null;
+  reason: string;
+  hm_buy_wan?: number;
+  hm_net_wan?: number;
+  hm_date?: string;
+  hm_is_today?: boolean;
+  evidence?: string;
+  memberships?: string[];
+  dimensions?: string[];
+  dim_count?: number;
+  cluster_count?: number;
+  solo_hint?: string;
+}
+
+export interface LadderThemeCluster {
+  id: string;
+  dimension: 'theme';
+  name: string;
+  count: number;
+  max_lb: number;
+  dragon: { ts_code: string; name: string; lb: number };
+  cnt_20cm: number;
+  total_seal_wan: number;
+  tier_summary: string;
+  echelon_gaps: string[];
+  members: LadderClusterMember[];
+}
+
+export interface LadderHotMoneyCluster {
+  id: string;
+  dimension: 'hot_money';
+  name: string;
+  seat_kind: string;
+  count: number;
+  max_lb: number;
+  total_buy_wan: number;
+  cross_industry: boolean;
+  tip: string;
+  members: LadderClusterMember[];
+}
+
+export interface LadderSeatRotation {
+  hm_name: string;
+  sold: Array<{ ts_code: string; name: string; sell_wan: number }>;
+  bought_zt: Array<{ ts_code: string; name: string; buy_wan: number }>;
+}
+
+export interface LadderNameMemeCluster {
+  id: string;
+  dimension: 'name_meme';
+  name: string;
+  keyword: string;
+  meme_kind: string;
+  count: number;
+  max_lb: number;
+  tip: string;
+  members: LadderClusterMember[];
+}
+
+export interface LadderEventCluster {
+  id: string;
+  dimension: 'event';
+  name: string;
+  event_category: string;
+  count: number;
+  max_lb: number;
+  tip: string;
+  members: LadderClusterMember[];
+}
+
+export interface LadderCoMovePair {
+  stock_a: { ts_code: string; name: string; lb: number; industry: string };
+  stock_b: { ts_code: string; name: string; lb: number; industry: string };
+  cross_industry: boolean;
+  daily_corr: number;
+  leadlag_score: number;
+  lead_mins: number | null;
+  shared_tags: string[];
+}
+
+export interface MultidimLadderClustersResponse {
+  trade_date: string;
+  is_live: boolean;
+  total_zt: number;
+  lhb_window_dates?: string[];
+  summary: {
+    total_zt?: number;
+    theme_cluster_count?: number;
+    hot_money_cluster_count?: number;
+    seat_rotation_count?: number;
+    name_meme_count?: number;
+    event_cluster_count?: number;
+    co_move_count?: number;
+    bridge_count?: number;
+    loner_count?: number;
+    covered_rate_pct?: number;
+  };
+  theme_clusters: LadderThemeCluster[];
+  hot_money_clusters: LadderHotMoneyCluster[];
+  seat_rotations: LadderSeatRotation[];
+  name_meme_clusters: LadderNameMemeCluster[];
+  event_clusters: LadderEventCluster[];
+  intraday_co_moves: LadderCoMovePair[];
+  bridge_stocks: LadderClusterMember[];
+  loner_stocks: LadderClusterMember[];
+  stock_profiles: Record<
+    string,
+    {
+      memberships: string[];
+      dimensions: string[];
+      cluster_count: number;
+      dim_count: number;
+      is_bridge: boolean;
+      is_loner: boolean;
+    }
+  >;
+  elapsed_ms: number;
+}

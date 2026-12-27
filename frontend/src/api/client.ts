@@ -21,6 +21,7 @@ import type {
   MarketRegimeResponse,
   MarketSessionInfo,
   MinuteBarsResponse,
+  MultidimLadderClustersResponse,
   NormalBacktestResponse,
   NormalDashboardState,
   NormalPatternConfig,
@@ -576,6 +577,15 @@ export const api = {
     if (opts.includeContext === false) params.set('include_context', 'false');
     const qs = params.toString();
     return getJson<D1AuctionScanResponse>(`/api/ai-hub/auction-scan${qs ? `?${qs}` : ''}`);
+  },
+  getLadderClusters: (opts: { tradeDate?: string; live?: boolean; includeSt?: boolean; lookbackLhbDays?: number } = {}) => {
+    const params = new URLSearchParams();
+    if (opts.tradeDate) params.set('trade_date', opts.tradeDate);
+    if (opts.live !== undefined) params.set('live', String(opts.live));
+    if (opts.includeSt) params.set('include_st', 'true');
+    if (opts.lookbackLhbDays) params.set('lookback_lhb_days', String(opts.lookbackLhbDays));
+    const qs = params.toString();
+    return getJson<MultidimLadderClustersResponse>(`/api/ai-hub/ladder/clusters${qs ? `?${qs}` : ''}`);
   },
 
   listJournalSessions: (live = true) => getJson<any>(`/api/journal/sessions?live=${live ? 'true' : 'false'}`),

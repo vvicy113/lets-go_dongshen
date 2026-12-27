@@ -17,6 +17,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { LadderClusterView } from './LadderClusterView';
 import type {
   BrokenTrackerResponse,
   IntradayBrokenItem,
@@ -100,7 +101,7 @@ export const LimitUpLadder: React.FC<LimitUpLadderProps> = ({
   const [liveMode, setLiveMode] = useState<boolean>(() => isTradingHoursNow());
   const [liveData, setLiveData] = useState<LiveZtLadderResponse | null>(null);
   const [liveLoading, setLiveLoading] = useState(false);
-  const [viewMode, setViewMode] = useState<'ladder' | 'concept' | 'list'>('ladder');
+  const [viewMode, setViewMode] = useState<'ladder' | 'concept' | 'cluster' | 'list'>('ladder');
   const [conceptFilterText, setConceptFilterText] = useState('');
   const [expandSingleConceptGroups, setExpandSingleConceptGroups] = useState(false);
 
@@ -770,6 +771,17 @@ export const LimitUpLadder: React.FC<LimitUpLadderProps> = ({
                 <Network className="w-3 h-3" /> 按概念梳理
               </button>
               <button
+                onClick={() => setViewMode('cluster')}
+                className={`px-2 py-0.5 rounded inline-flex items-center gap-1 transition ${
+                  viewMode === 'cluster'
+                    ? 'bg-cyan-500/20 text-cyan-200 font-semibold'
+                    : 'text-slate-400 hover:text-cyan-200'
+                }`}
+                title="V3.4.4 五维智能聚类：题材梯队 × 游资席位暗线/腾笼换鸟 × 玄学字辈 × 事件/巨链 × 跨维桥梁与孤狼板"
+              >
+                <Zap className="w-3 h-3" /> 多维聚类
+              </button>
+              <button
                 onClick={() => setViewMode('list')}
                 className={`px-2 py-0.5 rounded inline-flex items-center gap-1 transition ${
                   viewMode === 'list' ? 'bg-red-500/20 text-red-200 font-semibold' : 'text-slate-500 hover:text-slate-200'
@@ -913,6 +925,15 @@ export const LimitUpLadder: React.FC<LimitUpLadderProps> = ({
             <div className="py-12 text-center text-xs text-slate-500">
               {liveLoading ? '正在拉取全市场实时涨停池...' : '当前筛选条件下无涨停记录'}
             </div>
+          ) : viewMode === 'cluster' ? (
+            <LadderClusterView
+              tradeDate={effectiveLadder?.trade_date || ladder?.trade_date || ''}
+              liveMode={liveMode}
+              includeSt={includeSt}
+              activeStockCode={activeStockCode}
+              onPickStock={onPickStock}
+              onOpenConcept={onOpenConcept}
+            />
           ) : viewMode === 'concept' ? (
             <div className="space-y-3">
               {/* Concept Grouping Toolbar */}
