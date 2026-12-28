@@ -1042,7 +1042,7 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                               )}
                               {item.wave_tag && (
                                 <span
-                                  title={`近75日摆动波段：${item.wave_num ?? 1}波 · 近60日低点累计涨幅：${item.runup_60d ?? 0}%`}
+                                  title={`近30日涨停/炸板脉冲波（深跌≥25%清零）：${item.wave_num ?? 1}波 · 近60日低点累计涨幅：${item.runup_60d ?? 0}%`}
                                   className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${
                                     item.wave_level === 'good'
                                       ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'

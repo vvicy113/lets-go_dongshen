@@ -440,7 +440,7 @@ def get_daily_replay_overview(
         "special": {q: _bucket_stats([x for x in spec_q if x["zt_quality_tag"] == q]) for q in qtags},
         "normal": {q: _bucket_stats([x for x in norm_q if x["zt_quality_tag"] == q]) for q in qtags},
     }
-    wave_tags = ["首波低位", "二波中位", "中高位", "三波震荡", "三波高位", "翻倍高位"]
+    wave_tags = ["首波低位", "二波突破", "二波箱体", "中高位", "三波频冲", "三波高位", "翻倍高位"]
     by_wave = {
         "special": {wt: _bucket_stats([x for x in all_spec if x.get("wave_tag") == wt]) for wt in wave_tags},
         "normal": {wt: _bucket_stats([x for x in all_norm if x.get("wave_tag") == wt]) for wt in wave_tags},

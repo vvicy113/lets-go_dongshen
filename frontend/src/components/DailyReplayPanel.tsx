@@ -438,19 +438,19 @@ export const DailyReplayPanel: React.FC<DailyReplayPanelProps> = ({ onOpenDrawer
                       ])}
                     {statTab === 'wave' && data.by_wave && (
                       <>
-                        {(['首波低位', '二波中位', '中高位', '三波震荡', '三波高位', '翻倍高位'] as const).map((wt) => (
+                        {(['首波低位', '二波突破', '二波箱体', '中高位', '三波频冲', '三波高位', '翻倍高位'] as const).map((wt) => (
                           <MiniStatsRow
                             key={`sp-w-${wt}`}
                             label={`Special · ${wt}`}
-                            tag={wt === '首波低位' ? '加分' : wt === '翻倍高位' || wt === '三波高位' ? '重罚' : ''}
+                            tag={wt === '首波低位' ? '加分' : wt === '翻倍高位' || wt === '三波高位' || wt === '三波频冲' ? '锁S' : ''}
                             s={data.by_wave.special[wt]}
                           />
                         ))}
-                        {(['首波低位', '二波中位', '中高位', '三波震荡', '三波高位', '翻倍高位'] as const).map((wt) => (
+                        {(['首波低位', '二波突破', '二波箱体', '中高位', '三波频冲', '三波高位', '翻倍高位'] as const).map((wt) => (
                           <MiniStatsRow
                             key={`nm-w-${wt}`}
                             label={`Normal  · ${wt}`}
-                            tag={wt === '首波低位' ? '加分' : wt === '翻倍高位' || wt === '三波高位' ? '重罚' : ''}
+                            tag={wt === '首波低位' ? '加分' : wt === '翻倍高位' || wt === '三波高位' || wt === '三波频冲' ? '锁S' : ''}
                             s={data.by_wave.normal[wt]}
                           />
                         ))}
