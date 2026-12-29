@@ -228,6 +228,16 @@ class _SingletonWSSGateway:
         params: Dict[str, Any],
         timeout_sec: float = 10.0,
     ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        # Strictly enforce maxConnections=1: if the 50-slot live stream engine is connected,
+        # multiplex op=query over that SAME single persistent WSS socket!
+        try:
+            from backend.core.feed.super_l2_stream import super_l2_stream
+
+            if super_l2_stream.is_connected():
+                return super_l2_stream.query_sync(api, params, timeout_sec=timeout_sec)
+        except Exception:
+            pass
+
         with self._lock:
             for attempt in range(2):
                 ok, err = self._ensure_connected_locked(api_key)
@@ -285,6 +295,23 @@ def shutdown_super_l2_gateway() -> None:
 def test_super_l2_connection(api_key: str) -> Dict[str, Any]:
     if not (api_key or "").strip():
         return {"ok": False, "error": "未配置 Super Level2 API Key"}
+    # Do not open a 2nd WSS socket if the 50-slot live stream is already connected!
+    try:
+        from backend.core.feed.super_l2_stream import super_l2_stream
+
+        if super_l2_stream.is_connected():
+            st = super_l2_stream.get_status()
+            return {
+                "ok": True,
+                "via_live_stream": True,
+                "max_connections": 1,
+                "max_account_symbols": st.get("max_slots", 50),
+                "server_active_symbols": st.get("server_active_symbols", 0),
+                "server_active_subscriptions": st.get("server_active_subscriptions", 0),
+                "phase": st.get("phase"),
+            }
+    except Exception:
+        pass
     return _WSS_GATEWAY.test_connection(api_key.strip())
 
 

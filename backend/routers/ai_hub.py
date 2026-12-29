@@ -232,6 +232,74 @@ def api_ai_hub_l2_radar_get(
         return _run_l2_radar(conn, raw, mode, trade_date, live, include_holdings)
 
 
+# ------------------------------------------------------------------
+# V3.7 — 50-Slot Persistent Super Level2 Real-Time Stream APIs
+# ------------------------------------------------------------------
+class L2StreamSyncPayload(BaseModel):
+    phase: str = "auto"  # 'auto' | 'morning' | 'midday' | 'tail'
+    custom_codes: Optional[List[str]] = None
+    seed_top_n: int = 8
+
+
+@router.get("/l2-stream/status")
+def api_ai_hub_l2_stream_status():
+    """Live status of the 50-slot persistent Super Level2 WSS stream engine (slot usage, phase, recent alerts)."""
+    from backend.core.feed.super_l2_stream import super_l2_stream
+
+    return super_l2_stream.get_status()
+
+
+@router.get("/l2-stream/board")
+def api_ai_hub_l2_stream_board(
+    group: Optional[str] = Query(None, description="可选筛选槽位组: holding | anchor | tail_candidate | ssp_ssn | prev_zt_dragon | intraday_mover"),
+    only_clean: bool = Query(False, description="是否仅看未触发 L2_VETO 红牌的洁净标的"),
+):
+    """Zero-latency in-memory 50-slot L2 real-time combat ranking board (Rule C + 09:35 Flash-Cancel + 4-Tier Flow)."""
+    from backend.core.feed.super_l2_stream import super_l2_stream
+
+    return super_l2_stream.get_live_board(group=group, only_clean=only_clean)
+
+
+@router.get("/l2-stream/preview-slots")
+def api_ai_hub_l2_stream_preview_slots(
+    phase: str = Query("auto", description="auto | morning | midday | tail"),
+    live: bool = Query(False),
+):
+    """Preview the exact 50/50 slot roster that will be subscribed for the specified combat phase."""
+    from backend.core.feed.super_l2_stream import build_50_slot_plan
+
+    with db_session() as conn:
+        return build_50_slot_plan(conn, phase=phase, use_live=live)
+
+
+@router.post("/l2-stream/start")
+async def api_ai_hub_l2_stream_start(payload: L2StreamSyncPayload):
+    """Manually engage the 50-slot persistent Super Level2 WSS stream and subscribe immediately."""
+    from backend.core.feed.super_l2_stream import super_l2_stream
+
+    return await super_l2_stream.force_start(phase=payload.phase, custom_codes=payload.custom_codes)
+
+
+@router.post("/l2-stream/stop")
+async def api_ai_hub_l2_stream_stop():
+    """Cleanly release all 50 subscribed slots and return the stream engine to standby."""
+    from backend.core.feed.super_l2_stream import super_l2_stream
+
+    return await super_l2_stream.force_stop()
+
+
+@router.post("/l2-stream/sync-slots")
+async def api_ai_hub_l2_stream_sync_slots(payload: L2StreamSyncPayload):
+    """Zero-cooldown diff-wise hot-swap of all 50 Super Level2 live monitoring slots."""
+    from backend.core.feed.super_l2_stream import super_l2_stream
+
+    return await super_l2_stream.sync_slots_now(
+        phase=payload.phase,
+        custom_codes=payload.custom_codes,
+        seed_top_n=max(0, min(20, payload.seed_top_n)),
+    )
+
+
 @router.get("/intraday-monitor")
 def api_ai_hub_intraday_monitor(
     trade_date: Optional[str] = Query(None),

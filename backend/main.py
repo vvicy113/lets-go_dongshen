@@ -54,10 +54,22 @@ async def on_startup() -> None:
         pass
     if os.environ.get("ALPHAREVIEW_DISABLE_SCHEDULER", "0") != "1":
         auto_scheduler.start()
+        try:
+            from backend.core.feed.super_l2_stream import super_l2_stream
+
+            super_l2_stream.start()
+        except Exception:
+            pass
 
 
 @app.on_event("shutdown")
 async def on_shutdown() -> None:
+    try:
+        from backend.core.feed.super_l2_stream import super_l2_stream
+
+        await super_l2_stream.stop()
+    except Exception:
+        pass
     try:
         from backend.core.feed.super_l2 import shutdown_super_l2_gateway
 
