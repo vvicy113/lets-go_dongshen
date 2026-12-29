@@ -54,19 +54,28 @@ def _count_pulse_waves_30d(
     bars_by_didx: Dict[int, Dict[str, Any]],
     pulse_start_idx: int,
     cur_i: int,
-    reset_drop_pct: float = 25.0,
+    reset_drop_pct: float = 0.0,
 ) -> Dict[str, Any]:
     """
-    V3.4.5 strictly zero-look-ahead (`<= cur_i`) short-term pulse-wave counter (30 trading days).
-    - Attack events: non-ST limit-up (`zt`) or broken board (`broken`).
-    - Contiguous attack days form one wave; >=1 non-attack trading day between attacks (`diff >= 2`)
-      starts a new wave.
-    - If price drops >= `reset_drop_pct` (25%) from the current cycle peak before the next wave,
-      earlier waves are cleared (new cycle starts at Wave 1).
+    V3.5 strictly zero-look-ahead (`<= cur_i`) short-term pulse-wave analyzer (30 trading days).
+    Upgraded per 2025H2–2026H2 32,749-signal empirical audit:
+      - NO drawdown reset (`W30_D0`): previously resetting after >=25% crash washed A-kill dead-cat bounces
+        back into Wave 1 (8.8% big-loss vs 3.8% native Wave 1, -1.10% worse at T+5 across all 3 half-years!).
+      - Instead, tracks `crash_rebound = True` separately as a warning flag!
+      - Identifies Wave 2 attack sequence (`✨炸调板洗盘`: OOS-verified in 25H2+26H1+26H2!)
+        and `wave2_multi_day` (Wave 2 >=2 contiguous attack days -> +4.0% higher big-loss, FM t=-6.04).
     """
     evs = sorted(i for i in ev_map.keys() if pulse_start_idx <= i <= cur_i)
     if not evs:
-        return {"waves": 1, "raw_waves": 0, "is_higher_high": False, "reset_happened": False}
+        return {
+            "waves": 1,
+            "raw_waves": 0,
+            "is_higher_high": False,
+            "reset_happened": False,
+            "crash_rebound": False,
+            "wave2_seq_tag": "",
+            "wave2_multi_day": False,
+        }
 
     raw_waves: List[List[int]] = [[evs[0]]]
     for x in evs[1:]:
@@ -75,34 +84,32 @@ def _count_pulse_waves_30d(
         else:
             raw_waves[-1].append(x)
 
-    active_waves: List[List[int]] = []
-    reset_happened = False
-    for w in raw_waves:
-        if active_waves and reset_drop_pct > 0:
-            all_prev_start = active_waves[0][0]
-            prev_end = active_waves[-1][-1]
-            peak_hi = 0.0
-            for d in range(all_prev_start, w[0]):
-                b = bars_by_didx.get(d)
-                if b:
-                    hi = float(b.get("high") or b.get("close") or 0.0)
-                    if hi > peak_hi:
-                        peak_hi = hi
-            trough_lo = 1e9
-            for d in range(prev_end + 1, w[0] + 1):
-                b = bars_by_didx.get(d)
-                if b:
-                    lo = float(b.get("low") or b.get("close") or 0.0)
-                    if 0 < lo < trough_lo:
-                        trough_lo = lo
-            if peak_hi > 0 and trough_lo < 1e8:
-                if (1.0 - trough_lo / peak_hi) * 100.0 >= reset_drop_pct:
-                    active_waves = []
-                    reset_happened = True
-        active_waves.append(w)
+    # Detect >=25% crash between prior wave peak and subsequent wave WITHOUT resetting wave count
+    crash_rebound = False
+    for idx_w in range(1, len(raw_waves)):
+        prev_start = raw_waves[0][0]
+        prev_end = raw_waves[idx_w - 1][-1]
+        cur_start = raw_waves[idx_w][0]
+        peak_hi = 0.0
+        for d in range(prev_start, cur_start):
+            b = bars_by_didx.get(d)
+            if b:
+                hi = float(b.get("high") or b.get("close") or 0.0)
+                if hi > peak_hi:
+                    peak_hi = hi
+        trough_lo = 1e9
+        for d in range(prev_end + 1, cur_start + 1):
+            b = bars_by_didx.get(d)
+            if b:
+                lo = float(b.get("low") or b.get("close") or 0.0)
+                if 0 < lo < trough_lo:
+                    trough_lo = lo
+        if peak_hi > 0 and trough_lo < 1e8 and (1.0 - trough_lo / peak_hi) * 100.0 >= 25.0:
+            crash_rebound = True
+            break
 
     wave_highs: List[float] = []
-    for w in active_waves:
+    for w in raw_waves:
         hi = 0.0
         for d in w:
             b = bars_by_didx.get(d)
@@ -113,11 +120,29 @@ def _count_pulse_waves_30d(
         wave_highs.append(hi)
 
     is_higher_high = bool(len(wave_highs) >= 2 and wave_highs[-1] > wave_highs[-2] * 1.005)
+
+    wave2_seq_tag = ""
+    wave2_multi_day = False
+    if len(raw_waves) == 2:
+        w1, w2 = raw_waves[0], raw_waves[1]
+        w1_types = {ev_map.get(d, "") for d in w1}
+        w2_types = {ev_map.get(d, "") for d in w2}
+        w1_broken_only = ("broken" in w1_types and "zt" not in w1_types)
+        w2_has_zt = ("zt" in w2_types)
+        wave2_multi_day = len(w2) >= 2
+        if w1_broken_only and w2_has_zt and not wave2_multi_day:
+            wave2_seq_tag = "✨炸调板洗盘"
+        elif wave2_multi_day:
+            wave2_seq_tag = "⚠️连攻二波"
+
     return {
-        "waves": max(1, len(active_waves)),
-        "raw_waves": len(active_waves),
+        "waves": max(1, len(raw_waves)),
+        "raw_waves": len(raw_waves),
         "is_higher_high": is_higher_high,
-        "reset_happened": reset_happened,
+        "reset_happened": False,
+        "crash_rebound": crash_rebound,
+        "wave2_seq_tag": wave2_seq_tag,
+        "wave2_multi_day": wave2_multi_day,
     }
 
 
@@ -129,14 +154,17 @@ def compute_wave_position_batch(
     live_quote_map: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Dict[str, Dict[str, Any]]:
     """
-    V3.4.5 batch-compute strictly zero-look-ahead (`<= target_date`) 30-day short-term pulse-wave
-    stage (limit-up + broken-board attack waves, >=25% drawdown cycle reset) & 60-day runup.
+    V3.5 Orthogonal 3-Factor Wave–Turnover–Position Engine (strictly zero-look-ahead <= target_date,
+    calibrated across 2025H2 / 2026H1 / 2026H2 32,749 core + 98,568 broad PIT signals):
+      1. No-reset 30d attack pulse wave (`W30_D0`) + separate `crash_rebound` (>=25% crash) flag
+      2. 20d cumulative free-float turnover `trf_20d` (THE #1 cross-period alpha & risk driver:
+         <150% locked healthy / 200-349% warn / >=350% chip exhaustion -> S-lock!)
+      3. Ex-dividend-safe 60d runup tail-risk shield (70-99% warn / >=100% S-lock!)
     """
     clean = sorted({c for c in codes if c})
     if not clean:
         return {}
 
-    # Exact 62-trading-day calendar <= target_date (61 bars for 60d runup, 31 bars for 30d pulse window)
     d_rows = conn.execute(
         """
         SELECT cal_date FROM trade_calendar
@@ -165,13 +193,15 @@ def compute_wave_position_batch(
     min_date = cal_asc[0]
     pulse_start_idx = max(0, cur_i - 30)
     pulse_min_date = cal_asc[pulse_start_idx]
+    trf20_start_idx = max(0, cur_i - 19)
+    trf20_min_date = cal_asc[trf20_start_idx]
 
     c_ph = ",".join("?" for _ in clean)
     by_code: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     bars_by_code_idx: Dict[str, Dict[int, Dict[str, Any]]] = defaultdict(dict)
     for r in conn.execute(
         f"""
-        SELECT ts_code, trade_date, open, high, low, close
+        SELECT ts_code, trade_date, open, high, low, close, pre_close, pct_chg
         FROM daily_bars
         WHERE trade_date >= ? AND trade_date <= ? AND ts_code IN ({c_ph})
         ORDER BY ts_code, trade_date ASC
@@ -184,6 +214,22 @@ def compute_wave_position_batch(
         di = d2i.get(str(d["trade_date"]))
         if di is not None:
             bars_by_code_idx[tc][di] = d
+
+    # Batch-load 20-day free-float turnover `turnover_rate_f` (fallback `turnover_rate`) strictly <= target_date
+    trf_20d_map: Dict[str, float] = defaultdict(float)
+    trf_has_today: set = set()
+    for r in conn.execute(
+        f"""
+        SELECT ts_code, trade_date, COALESCE(turnover_rate_f, turnover_rate, 0) AS trf
+        FROM daily_basic_ext
+        WHERE trade_date >= ? AND trade_date <= ? AND ts_code IN ({c_ph})
+        """,
+        [trf20_min_date, target_date, *clean],
+    ).fetchall():
+        tc = r["ts_code"]
+        trf_20d_map[tc] += float(r["trf"] or 0.0)
+        if r["trade_date"] == target_date:
+            trf_has_today.add(tc)
 
     # Batch-load 30-day ZT & Broken-board attack events strictly <= target_date
     ev_by_code: Dict[str, Dict[int, str]] = defaultdict(dict)
@@ -210,7 +256,7 @@ def compute_wave_position_batch(
         if di is not None and di not in ev_by_code[r["ts_code"]]:
             ev_by_code[r["ts_code"]][di] = "broken"
 
-    # Overlay today's live candle (and intraday ZT/broken status if live)
+    # Overlay today's live candle & turnover if live
     if live_quote_map:
         for tc, q in live_quote_map.items():
             if tc not in by_code and tc not in clean:
@@ -220,6 +266,7 @@ def compute_wave_position_batch(
                 continue
             hi = float(q.get("high") or price)
             lo = float(q.get("low") or price)
+            pc = float(q.get("pre_close") or price)
             live_b = {
                 "ts_code": tc,
                 "trade_date": target_date,
@@ -227,6 +274,8 @@ def compute_wave_position_batch(
                 "high": hi,
                 "low": lo,
                 "close": price,
+                "pre_close": pc,
+                "pct_chg": float(q.get("pct_chg") or 0.0),
             }
             bl = by_code[tc]
             if bl and bl[-1]["trade_date"] == target_date:
@@ -234,9 +283,10 @@ def compute_wave_position_batch(
             else:
                 bl.append(live_b)
             bars_by_code_idx[tc][cur_i] = live_b
+            if tc not in trf_has_today and q.get("turnover_rate"):
+                trf_20d_map[tc] += float(q.get("turnover_rate") or 0.0)
             if cur_i not in ev_by_code[tc]:
                 is_20 = tc.startswith(("300", "301", "688"))
-                pc = float(q.get("pre_close") or 0.0)
                 if q.get("is_limit_up"):
                     ev_by_code[tc][cur_i] = "zt"
                 elif pc > 0 and hi >= pc * (1.195 if is_20 else 1.095):
@@ -249,7 +299,10 @@ def compute_wave_position_batch(
             out[tc] = {
                 "wave_num": 1,
                 "runup_60d": 0.0,
-                "wave_tag": "首波低位",
+                "trf_20d": 0.0,
+                "crash_rebound": False,
+                "wave2_seq_tag": "",
+                "wave_tag": "原生首波锁筹",
                 "wave_level": "good",
                 "high_risk_pos": False,
                 "wave_delta": 0.0,
@@ -258,64 +311,96 @@ def compute_wave_position_batch(
             }
             continue
 
+        # Ex-dividend-safe 60-day cumulative runup strictly <= target_date
         w60 = bl[-61:]
-        lows = [float(b["low"]) for b in w60 if float(b.get("low") or 0) > 0]
-        lo60 = min(lows) if lows else 0.0
+        adj_idx = 1.0
+        idx_series: List[float] = []
+        low_series: List[float] = []
+        for b in w60:
+            pct = float(b.get("pct_chg") or 0.0)
+            c_b = float(b.get("close") or 0.0)
+            l_b = float(b.get("low") or c_b or 0.0)
+            adj_idx *= (1.0 + pct / 100.0)
+            idx_series.append(adj_idx)
+            lo_ratio = (l_b / c_b) if (c_b > 0 and l_b > 0) else 1.0
+            low_series.append(adj_idx * lo_ratio)
+        lo60_idx = min(low_series) if low_series else 1.0
+        runup60 = round((idx_series[-1] / lo60_idx - 1.0) * 100.0, 1) if lo60_idx > 0 else 0.0
 
-        # Anchor runup on the latest ZT bar close if available, else today's close
-        lzd = (last_zt_map or {}).get(tc) or ""
-        ref_close = float(bl[-1]["close"] or 0.0)
-        if lzd:
-            for b in reversed(bl):
-                if b["trade_date"] == lzd and float(b.get("close") or 0) > 0:
-                    ref_close = float(b["close"])
-                    break
-
-        runup60 = round((ref_close / lo60 - 1.0) * 100.0, 1) if (lo60 > 0 and ref_close > 0) else 0.0
-        pw = _count_pulse_waves_30d(ev_by_code[tc], bars_by_code_idx[tc], pulse_start_idx, cur_i, reset_drop_pct=25.0)
+        trf20 = round(float(trf_20d_map.get(tc, 0.0)), 1)
+        pw = _count_pulse_waves_30d(ev_by_code[tc], bars_by_code_idx[tc], pulse_start_idx, cur_i, reset_drop_pct=0.0)
         wave_num = int(pw["waves"])
         is_higher_high = bool(pw["is_higher_high"])
-        reset_happened = bool(pw["reset_happened"])
+        crash_rebound = bool(pw["crash_rebound"])
+        wave2_seq_tag = str(pw["wave2_seq_tag"] or "")
+        wave2_multi_day = bool(pw["wave2_multi_day"])
 
-        # Calibrated V3.4.5 30-day pulse-wave & position score delta (2026 21,032-signal verified)
+        # V3.5 Orthogonal 3-Factor Scoring (no HH/Box overfit, no 25% false reset!)
         delta = 0.0
-        if wave_num <= 1 and runup60 < 45.0:
-            delta += 3.0
-        elif wave_num == 2:
-            delta += -1.0 if (is_higher_high and runup60 < 60.0) else -4.0
-        elif wave_num >= 3:
-            delta -= 9.0
+        high_risk_pos = False
+
+        if trf20 >= 350.0:
+            delta -= 10.0
+            high_risk_pos = True
+        elif trf20 >= 200.0:
+            delta -= 4.0
 
         if runup60 >= 100.0:
-            delta -= 12.0
-        elif runup60 >= 60.0:
-            delta -= 5.0
+            delta -= 10.0
+            high_risk_pos = True
+        elif runup60 >= 70.0:
+            delta -= 4.0
 
-        high_risk_pos = bool(runup60 >= 100.0 or wave_num >= 3)
+        if crash_rebound:
+            delta -= 5.0
+        elif wave_num <= 1 and trf20 < 150.0 and runup60 < 45.0:
+            delta += 3.0
+        elif wave_num >= 3:
+            if trf20 >= 200.0:
+                delta -= 8.0
+                high_risk_pos = True
+            else:
+                delta -= 4.0
+        elif wave_num == 2:
+            if wave2_seq_tag == "✨炸调板洗盘":
+                delta += 2.0
+            elif wave2_multi_day:
+                delta -= 3.0
+
         if runup60 >= 100.0:
             wave_tag, wave_level = "翻倍高位", "danger"
-        elif wave_num >= 3 and runup60 >= 45.0:
-            wave_tag, wave_level = "三波高位", "danger"
-        elif wave_num >= 3:
-            wave_tag, wave_level = "三波频冲", "danger"
-        elif runup60 >= 60.0:
+        elif trf20 >= 350.0:
+            wave_tag, wave_level = f"筹码耗竭({trf20:.0f}%)", "danger"
+        elif wave_num >= 3 and trf20 >= 200.0:
+            wave_tag, wave_level = "爆量三波", "danger"
+        elif crash_rebound:
+            wave_tag, wave_level = "深跌反抽", "warn"
+        elif runup60 >= 70.0:
             wave_tag, wave_level = "中高位", "warn"
-        elif wave_num == 2 and is_higher_high:
-            wave_tag, wave_level = "二波突破", "neutral"
+        elif trf20 >= 200.0:
+            wave_tag, wave_level = f"高换手({trf20:.0f}%)", "warn"
+        elif wave_num >= 3:
+            wave_tag, wave_level = "三波锁筹", "warn"
         elif wave_num == 2:
-            wave_tag, wave_level = "二波箱体", "warn"
+            wave_tag = wave2_seq_tag if wave2_seq_tag else "健康二波"
+            wave_level = "warn" if wave2_multi_day else "neutral"
+        elif trf20 < 150.0 and runup60 < 45.0:
+            wave_tag, wave_level = "原生首波锁筹", "good"
         else:
-            wave_tag, wave_level = "首波低位", "good"
+            wave_tag, wave_level = "首波温和", "neutral"
 
         out[tc] = {
             "wave_num": wave_num,
             "runup_60d": runup60,
+            "trf_20d": trf20,
+            "crash_rebound": crash_rebound,
+            "wave2_seq_tag": wave2_seq_tag,
             "wave_tag": wave_tag,
             "wave_level": wave_level,
             "high_risk_pos": high_risk_pos,
             "wave_delta": round(delta, 1),
             "wave_higher_high": is_higher_high,
-            "wave_reset": reset_happened,
+            "wave_reset": False,
         }
     return out
 
@@ -786,11 +871,17 @@ def compute_price_cap_v34(
     board_type: str = "main",
 ) -> Dict[str, Any]:
     """
-    V3.4 Empirical Price × Circulating Market Cap Matrix (strictly zero-look-ahead, calibrated on 2026 full year).
-      - Special: Barbell structure favoring 5~10元 × 30~100亿 light stars & ≥50元 × (50~100亿 or ≥200亿真涨停);
-                 penalizing & S-blocking <2元, 10~20元×≥100亿, 20~30元×50~200亿, 100~200亿 weak zone, and ≥200亿 non-ZT.
-      - Normal:  Monotonic ladder favoring ≥100亿/≥200亿 mid/high-price cores & 30~100亿 × 20~30元 growth弾射;
-                 penalizing & S-blocking <3元, 30~50亿×<10元, 50~100亿×≥30元, and 100~200亿×<10元 weak zone.
+    V3.5 Pruned 3-Tier Price × PIT Circulating Market Cap Matrix
+    (calibrated on 2025H2–2026H2 clean PIT daily_basic_ext, half the rules, 3/3 monotonic OOS):
+      - Special (GOOD - AVOID = +0.23%, 3/3 strictly monotonic):
+          AVOID (-6, blkS): 100–200亿 (-0.17% 3/3 neg), >=200亿 non-ZT, >=200亿 & <10元, >=50元 & <50亿
+          GOOD  (+7):       5–10元 & 30–100亿, >=50元 & >=200亿 ZT (+0.28% / T+3 +0.89%), 20–30元 & 30–50亿
+          Pruned OOS failures: 3–5×30–50, 30–50×50–100/200, jagged 40–50 sub-split, harsh <2元 -8 block.
+      - Normal (GOOD - AVOID = +0.36%, T+3 spread +0.64%):
+          AVOID (blkS):     <3元 (-16, 3/3 neg), 50–100亿 & >=30元 (-10, 3/3 neg -0.38%),
+                            50–100亿 & <20元 (-6, fixes V3.4 inversion), 100–200亿 & 5–10元 (-5)
+          GOOD  (+10):      >=200亿 & >=3元 (excl. 10–20元), 100–200亿 & 10–50元
+          Pruned OOS failures: 100–200×>=50元 (-0.56% in 25H2), 30–100×20–30元 (-0.04%).
     """
     if board_type != "main":
         return {
@@ -811,59 +902,40 @@ def compute_price_cap_v34(
         }
 
     if strategy == "special":
-        if p < 2.0:
-            return {"price_cap_delta": -8.0, "price_cap_tag": "⚠️<2元死水", "price_cap_level": "danger", "price_cap_block_s": True}
-        if mv >= 200.0 and trigger_type != "zt":
-            return {"price_cap_delta": -5.0, "price_cap_tag": "⚠️大盘非板试盘", "price_cap_level": "warn", "price_cap_block_s": True}
-        if mv >= 200.0 and p < 5.0:
-            return {"price_cap_delta": -6.0, "price_cap_tag": "⚠️大盘低价死水", "price_cap_level": "danger", "price_cap_block_s": True}
-        if 10.0 <= p < 20.0 and mv >= 100.0:
-            return {"price_cap_delta": -7.0, "price_cap_tag": "⚠️中价大盘洼地", "price_cap_level": "danger", "price_cap_block_s": True}
-        if 20.0 <= p < 30.0 and 50.0 <= mv < 200.0:
-            return {"price_cap_delta": -8.0, "price_cap_tag": "⚠️中价洼地", "price_cap_level": "danger", "price_cap_block_s": True}
         if 100.0 <= mv < 200.0:
-            return {"price_cap_delta": -4.0, "price_cap_tag": "⚠️百亿Special弱区", "price_cap_level": "warn", "price_cap_block_s": True}
-        if p >= 50.0 and ((50.0 <= mv < 100.0) or (mv >= 200.0 and trigger_type == "zt")):
-            return {"price_cap_delta": 10.0, "price_cap_tag": "🚀高价奇兵星", "price_cap_level": "good", "price_cap_block_s": False}
+            return {"price_cap_delta": -6.0, "price_cap_tag": "⚠️百亿Special洼地", "price_cap_level": "danger", "price_cap_block_s": True}
+        if mv >= 200.0 and trigger_type != "zt":
+            return {"price_cap_delta": -6.0, "price_cap_tag": "⚠️大盘非板试盘", "price_cap_level": "danger", "price_cap_block_s": True}
+        if mv >= 200.0 and p < 10.0:
+            return {"price_cap_delta": -6.0, "price_cap_tag": "⚠️大盘低价弱区", "price_cap_level": "danger", "price_cap_block_s": True}
+        if p >= 50.0 and mv < 50.0:
+            return {"price_cap_delta": -6.0, "price_cap_tag": "⚠️小盘超高价弱区", "price_cap_level": "danger", "price_cap_block_s": True}
+        if p >= 50.0 and mv >= 200.0 and trigger_type == "zt":
+            return {"price_cap_delta": 7.0, "price_cap_tag": "🚀大盘高价真板星", "price_cap_level": "good", "price_cap_block_s": False}
         if 5.0 <= p < 10.0 and 30.0 <= mv < 100.0:
-            d = 9.0 if (40.0 <= mv < 50.0) else 7.5
-            return {"price_cap_delta": d, "price_cap_tag": "🎯轻盘稳星", "price_cap_level": "good", "price_cap_block_s": False}
-        if 3.0 <= p < 5.0 and 30.0 <= mv < 50.0:
-            return {"price_cap_delta": 5.5, "price_cap_tag": "🎯低价稳星", "price_cap_level": "good", "price_cap_block_s": False}
-        if 30.0 <= p < 50.0 and ((50.0 <= mv < 100.0) or (mv >= 200.0 and trigger_type == "zt")):
-            return {"price_cap_delta": 5.0, "price_cap_tag": "✨高价星", "price_cap_level": "good", "price_cap_block_s": False}
-        if 30.0 <= mv < 50.0:
-            return {"price_cap_delta": 3.0, "price_cap_tag": "常规轻盘", "price_cap_level": "neutral", "price_cap_block_s": False}
-        if 50.0 <= mv < 100.0:
-            return {"price_cap_delta": 2.0, "price_cap_tag": "常规中盘", "price_cap_level": "neutral", "price_cap_block_s": False}
-        return {"price_cap_delta": 0.0, "price_cap_tag": "", "price_cap_level": "neutral", "price_cap_block_s": False}
+            return {"price_cap_delta": 7.0, "price_cap_tag": "🎯轻盘低价稳星", "price_cap_level": "good", "price_cap_block_s": False}
+        if 20.0 <= p < 30.0 and 30.0 <= mv < 50.0:
+            return {"price_cap_delta": 5.0, "price_cap_tag": "🎯轻盘中价星", "price_cap_level": "good", "price_cap_block_s": False}
+        if p < 2.0:
+            return {"price_cap_delta": -2.0, "price_cap_tag": "低价<2元提醒", "price_cap_level": "warn", "price_cap_block_s": False}
+        return {"price_cap_delta": 0.0, "price_cap_tag": "常规区间", "price_cap_level": "neutral", "price_cap_block_s": False}
 
-    # Normal strategy
+    # Normal strategy (V3.5 Pruned 3-Tier Matrix)
     if p < 3.0:
-        return {"price_cap_delta": -20.0, "price_cap_tag": "❌<3元禁碰", "price_cap_level": "danger", "price_cap_block_s": True}
-    if mv >= 200.0:
-        if p >= 50.0:
-            return {"price_cap_delta": 16.0, "price_cap_tag": "🏛️200亿+超高价中军", "price_cap_level": "good", "price_cap_block_s": False}
-        if (30.0 <= p < 50.0) or (5.0 <= p < 10.0):
-            return {"price_cap_delta": 14.0, "price_cap_tag": "🏛️200亿+核心中军", "price_cap_level": "good", "price_cap_block_s": False}
-        return {"price_cap_delta": 10.0, "price_cap_tag": "🏛️200亿+大中军", "price_cap_level": "good", "price_cap_block_s": False}
-    if 100.0 <= mv < 200.0:
-        if p >= 50.0:
-            return {"price_cap_delta": 14.0, "price_cap_tag": "🏛️百亿高价中军", "price_cap_level": "good", "price_cap_block_s": False}
-        if 20.0 <= p < 50.0:
-            return {"price_cap_delta": 12.0, "price_cap_tag": "🏛️百亿中高价中军", "price_cap_level": "good", "price_cap_block_s": False}
-        if 10.0 <= p < 20.0:
-            return {"price_cap_delta": 8.0, "price_cap_tag": "🏛️百亿中军", "price_cap_level": "good", "price_cap_block_s": False}
-        return {"price_cap_delta": -4.0, "price_cap_tag": "⚠️百亿低价弱区", "price_cap_level": "warn", "price_cap_block_s": True}
-    if 30.0 <= mv < 100.0 and 20.0 <= p < 30.0:
-        return {"price_cap_delta": 9.0, "price_cap_tag": "⚡中价成长弹射", "price_cap_level": "good", "price_cap_block_s": False}
-    if 30.0 <= mv < 50.0 and p < 10.0:
-        return {"price_cap_delta": -8.0, "price_cap_tag": "⚠️小盘低价回调坑", "price_cap_level": "danger", "price_cap_block_s": True}
+        return {"price_cap_delta": -16.0, "price_cap_tag": "❌<3元禁碰", "price_cap_level": "danger", "price_cap_block_s": True}
     if 50.0 <= mv < 100.0 and p >= 30.0:
-        return {"price_cap_delta": -5.0, "price_cap_tag": "⚠️中盘高价波动", "price_cap_level": "warn", "price_cap_block_s": True}
-    if 50.0 <= mv < 100.0:
-        return {"price_cap_delta": 3.0, "price_cap_tag": "常规中盘", "price_cap_level": "neutral", "price_cap_block_s": False}
-    return {"price_cap_delta": 0.0, "price_cap_tag": "常规轻盘", "price_cap_level": "neutral", "price_cap_block_s": False}
+        return {"price_cap_delta": -10.0, "price_cap_tag": "⚠️中盘高价巨坑", "price_cap_level": "danger", "price_cap_block_s": True}
+    if 50.0 <= mv < 100.0 and p < 20.0:
+        return {"price_cap_delta": -6.0, "price_cap_tag": "⚠️50-100亿低价弱区", "price_cap_level": "warn", "price_cap_block_s": True}
+    if 100.0 <= mv < 200.0 and 5.0 <= p < 10.0:
+        return {"price_cap_delta": -5.0, "price_cap_tag": "⚠️百亿5-10元弱区", "price_cap_level": "warn", "price_cap_block_s": True}
+    if mv >= 200.0 and not (10.0 <= p < 20.0):
+        lbl = "🏛️200亿+核心中军" if (5.0 <= p < 10.0 or 30.0 <= p < 50.0) else "🏛️200亿+大中军"
+        return {"price_cap_delta": 10.0, "price_cap_tag": lbl, "price_cap_level": "good", "price_cap_block_s": False}
+    if 100.0 <= mv < 200.0 and 10.0 <= p < 50.0:
+        lbl = "🏛️百亿20-50元中军" if p >= 20.0 else "🏛️百亿10-20元中军"
+        return {"price_cap_delta": 10.0, "price_cap_tag": lbl, "price_cap_level": "good", "price_cap_block_s": False}
+    return {"price_cap_delta": 0.0, "price_cap_tag": "常规区间", "price_cap_level": "neutral", "price_cap_block_s": False}
 
 
 def compute_burst_tag_v34(
@@ -1554,6 +1626,49 @@ def diagnose_call_auction_signal(
     }
 
 
+def resolve_pit_st_set(
+    conn: sqlite3.Connection,
+    codes: List[str],
+    target_date: str,
+) -> set:
+    """Resolve exact point-in-time ST/delisting stocks as of `target_date` via `stock_name_history` (zero look-ahead)."""
+    clean = sorted({c for c in codes if c})
+    if not clean:
+        return set()
+    try:
+        has_tbl = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stock_name_history'"
+        ).fetchone()
+    except Exception:
+        has_tbl = None
+    if not has_tbl:
+        return set()
+    c_ph = ",".join("?" for _ in clean)
+    st_set = set()
+    # Latest name effective on or before target_date whose end_date is empty or >= target_date
+    seen = set()
+    for r in conn.execute(
+        f"""
+        SELECT ts_code, name, start_date, end_date
+        FROM stock_name_history
+        WHERE ts_code IN ({c_ph}) AND start_date <= ?
+        ORDER BY ts_code, start_date DESC
+        """,
+        [*clean, target_date],
+    ).fetchall():
+        tc = r["ts_code"]
+        if tc in seen:
+            continue
+        ed = str(r["end_date"] or "")
+        if ed and ed < target_date:
+            continue
+        seen.add(tc)
+        nm = str(r["name"] or "").upper()
+        if "ST" in nm or "退" in nm:
+            st_set.add(tc)
+    return st_set
+
+
 def resolve_pit_circ_mv_map(
     conn: sqlite3.Connection,
     codes: List[str],
@@ -1785,15 +1900,16 @@ def build_trigger_candidate_pool(
             cl_pct = round(float(r["pct_chg"]), 2) if r["pct_chg"] is not None else round((float(r["close"]) / float(r["pre_close"]) - 1.0) * 100.0, 2)
             zb_row = zb_pairs.get((tc, td))
             ttype = "broken" if zb_row else "surge"
+            pit_zb_mv = zb_row.get("circ_mv") if (zb_row and zb_row.get("circ_mv")) else None
             pulse_by_code[tc] = {
                 "ts_code": tc,
                 "last_zt_date": td,
                 "zt_cnt": 0,
                 "max_lb": 0,
-                "name": r["name"] or tc,
-                "industry": r["industry"] or "",
+                "name": (zb_row.get("name") if zb_row and zb_row.get("name") else None) or r["name"] or tc,
+                "industry": (zb_row.get("industry") if zb_row and zb_row.get("industry") else None) or r["industry"] or "",
                 "board_type": bt,
-                "circ_mv": r["circ_mv"],
+                "circ_mv": pit_zb_mv if pit_zb_mv is not None else r["circ_mv"],
                 "trigger_type": ttype,
                 "trigger_label": _trigger_display_label(ttype, bt, hi_pct),
                 "trigger_high_pct": hi_pct,
@@ -1836,6 +1952,11 @@ def build_trigger_candidate_pool(
             }
 
         # Hydrate concepts & reason for non-ZT candidates from stock_concept_index / stock_basic
+        if exclude_st and pulse_by_code:
+            pit_st_non_zt = resolve_pit_st_set(conn, list(pulse_by_code.keys()), target_date)
+            for st_c in pit_st_non_zt:
+                pulse_by_code.pop(st_c, None)
+
         extra_codes = list(pulse_by_code.keys())
         if extra_codes:
             e_ph = ",".join("?" for _ in extra_codes)

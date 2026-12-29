@@ -70,18 +70,20 @@ def compute_zt_derived_metrics(
         max_seal_to_float_pct = round(max_seal / (float_yi * 1e4) * 100.0, 2)
 
     # Diagnostic quality tag for rapid review & Special filtering
+    # V3.5 Bugfix: Check `yizi` BEFORE `巨单强封`/`强封锁筹`! Previously 87% of yizi boards
+    # (320/366 in Special, -0.63% 3/3 negative) were misclassified as 巨单强封/强封锁筹 (+4 bonus).
     ot = int(open_times or 0)
     tag = ""
     if max_seal is not None and max_seal >= 5000 and seal_retain is not None and seal_retain < 22.0 and (ot >= 1 or (board_amt or 0) >= 30000):
         tag = "撤单漏单"
+    elif seal_style == "yizi":
+        tag = "缩量一字" if (turnover or 0) < 15000 else "放量一字"
     elif (max_seal or seal or 0) >= 20000 and (seal or 0) >= 10000 and (seal_retain is None or seal_retain >= 45.0):
         tag = "巨单强封"
     elif (seal or 0) >= 8000 and ot <= 1 and (seal_retain is None or seal_retain >= 55.0):
         tag = "强封锁筹"
     elif ot >= 4 or (seal_style == "lan" and (seal or 0) < 3000):
         tag = "放量烂板"
-    elif seal_style == "yizi":
-        tag = "缩量一字" if (turnover or 0) < 15000 else "放量一字"
     elif (seal or 0) >= 3000 and ot <= 2:
         tag = "健康换手"
     elif seal is not None and seal < 1500:

@@ -13,7 +13,11 @@ from backend.core.ai_hub import (
     run_batch_stock_checkup,
     run_d1_zt_auction_scan,
 )
+from backend.core.dragon_cycle import scan_cycle_transition_dragons
+from backend.core.intraday_monitor import run_intraday_combat_monitor, scan_ssp_ssn_actionable
 from backend.core.ladder_cluster import get_multidim_ladder_clusters
+from backend.core.nightly_ecology import generate_nightly_ecology_report, get_latest_nightly_ecology
+from backend.core.risk_guard_radar import evaluate_stock_risk_cards
 from backend.db.sqlite import db_session
 
 router = APIRouter(prefix="/api/ai-hub", tags=["ai-hub"])
@@ -132,3 +136,90 @@ def api_ai_hub_ladder_clusters(
             include_st=include_st,
             lookback_lhb_days=lookback_lhb_days,
         )
+
+
+class RiskAuditPayload(BaseModel):
+    stocks: List[str] = []
+    mode: str = "auto"  # 'candidate' | 'holding' | 'auto'
+    trade_date: Optional[str] = None
+    live: Optional[bool] = None
+    include_holdings: bool = False
+
+
+@router.post("/risk-audit")
+def api_ai_hub_risk_audit(payload: RiskAuditPayload):
+    """V3.5 Mandatory 8-Dimension Proactive Risk Red-Card Engine (VETO / CAUTION / PASS + Anti-Panic Shield)."""
+    with db_session() as conn:
+        return evaluate_stock_risk_cards(
+            conn,
+            codes_or_names=payload.stocks,
+            mode=payload.mode,
+            trade_date=payload.trade_date,
+            live=payload.live,
+            include_holdings=payload.include_holdings,
+        )
+
+
+@router.get("/intraday-monitor")
+def api_ai_hub_intraday_monitor(
+    trade_date: Optional[str] = Query(None),
+    live: Optional[bool] = Query(None),
+    stocks: Optional[str] = Query(None, description="可选额外逗号分隔关注股代码或中文名"),
+    include_patterns: bool = Query(True),
+):
+    """V3.5 Dedicated Intraday Monitor: Holdings + Microstructure/MA5/09:25 Auction + SSP/SSN Radar + Explicit Precursors + Risk Cards."""
+    extra = [s.strip() for s in (stocks or "").split(",") if s.strip()] if stocks else None
+    with db_session() as conn:
+        return run_intraday_combat_monitor(
+            conn,
+            trade_date=trade_date,
+            live=live,
+            extra_watch=extra,
+            include_patterns=include_patterns,
+        )
+
+
+@router.get("/ssp-ssn-radar")
+def api_ai_hub_ssp_ssn_radar(
+    trade_date: Optional[str] = Query(None),
+    live: Optional[bool] = Query(None),
+    limit: int = Query(12, ge=3, le=30),
+):
+    """V3.5 Active SSP & SSN 10cm (>=30亿) Morning Ignition & Afternoon Secondary Buy-Point Radar."""
+    from backend.core.ai_hub import _resolve_target_date
+
+    with db_session() as conn:
+        td, auto_live = _resolve_target_date(conn, trade_date)
+        use_live = auto_live if live is None else bool(live)
+        return scan_ssp_ssn_actionable(conn, td, use_live=use_live, limit=limit)
+
+
+@router.get("/dragon-cycle")
+def api_ai_hub_dragon_cycle(
+    trade_date: Optional[str] = Query(None),
+    limit: int = Query(12, ge=3, le=30),
+):
+    """V3.5 Emotion Cycle Transition & Low-Position Dragon Discovery Radar (1B Seeds, 2B 卡位龙, 3B+ Deep-Shrink Setups)."""
+    with db_session() as conn:
+        return scan_cycle_transition_dragons(conn, trade_date=trade_date, limit=limit)
+
+
+@router.get("/nightly-ecology")
+def api_ai_hub_nightly_ecology(
+    trade_date: Optional[str] = Query(None),
+    refresh: bool = Query(False),
+):
+    """V3.5 Nightly Theme Ecology & Cycle Transition Report (cached or on-demand)."""
+    with db_session() as conn:
+        if not refresh:
+            cached = get_latest_nightly_ecology(conn, trade_date=trade_date)
+            if cached:
+                return cached
+        return generate_nightly_ecology_report(conn, trade_date=trade_date, persist=True)
+
+
+@router.post("/nightly-ecology/generate")
+def api_ai_hub_nightly_ecology_generate(trade_date: Optional[str] = Query(None)):
+    """Force-generate and persist tonight's Theme Ecology Auto-Review Report."""
+    with db_session() as conn:
+        return generate_nightly_ecology_report(conn, trade_date=trade_date, persist=True)

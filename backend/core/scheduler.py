@@ -44,6 +44,7 @@ class DailyAutoScheduler:
             {"id": "main_1536", "time": "15:36", "label": "15:35 盘后主归档 (日K/复权/情绪) + 1min分时落盘"},
             {"id": "deep_1810", "time": "18:10", "label": "18:00 深度归档 (逻辑/资金/游资/65股扫雷)"},
             {"id": "anchors_1830", "time": "18:30", "label": "18:30 活跃股五角色锚定图谱增量预计算"},
+            {"id": "nightly_ecology_1845", "time": "18:45", "label": "18:45 每日题材生态与周期切换晚报自动生成"},
             {"id": "kpl_2030", "time": "20:30", "label": "20:30 开盘啦 5 榜与竞价晚间补刷"},
         ]
 
@@ -116,6 +117,9 @@ class DailyAutoScheduler:
             if slot_id == "anchors_1830":
                 cnt = conn.execute("SELECT COUNT(*) FROM stock_anchor_links WHERE updated_date=?", (today_iso,)).fetchone()[0]
                 return cnt >= 50
+            if slot_id == "nightly_ecology_1845":
+                cnt = conn.execute("SELECT COUNT(*) FROM nightly_ecology_reports WHERE trade_date=?", (today_iso,)).fetchone()[0]
+                return cnt >= 1
             if slot_id == "kpl_2030":
                 auc = conn.execute("SELECT COUNT(*) FROM kpl_auction_records WHERE trade_date=?", (today_iso,)).fetchone()[0]
                 return auc > 0
@@ -205,6 +209,15 @@ class DailyAutoScheduler:
                     return f"锚定图谱更新 {res.get('stocks_processed', 0)} 股 / {res.get('links_written', 0)} 边"
             except ImportError:
                 return "锚定模块尚未启用"
+        if slot_id == "nightly_ecology_1845":
+            from backend.core.nightly_ecology import generate_nightly_ecology_report
+
+            with db_session() as conn:
+                res = generate_nightly_ecology_report(conn, trade_date=today_iso, persist=True)
+                s = res.get("summary") or {}
+                th = s.get("themes_top") or []
+                top_name = th[0]["name"] if th else "无"
+                return f"晚报已落库 · Top主线:{top_name} · SSP/SSN:{(s.get('ssp_ssn_summary') or {}).get('total', 0)}只"
         if slot_id == "kpl_2030":
             conn = get_connection()
             try:

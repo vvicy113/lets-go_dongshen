@@ -77,6 +77,16 @@ CREATE TABLE IF NOT EXISTS daily_basic_ext (
 );
 CREATE INDEX IF NOT EXISTS idx_daily_basic_date ON daily_basic_ext(trade_date);
 
+CREATE TABLE IF NOT EXISTS stock_name_history (
+    ts_code TEXT NOT NULL,
+    name TEXT NOT NULL,
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL DEFAULT '',
+    change_reason TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (ts_code, start_date, name)
+);
+CREATE INDEX IF NOT EXISTS idx_snh_code_date ON stock_name_history(ts_code, start_date, end_date);
+
 CREATE TABLE IF NOT EXISTS stk_limit_daily (
     ts_code TEXT NOT NULL,
     trade_date TEXT NOT NULL,
@@ -756,6 +766,16 @@ CREATE TABLE IF NOT EXISTS daily_pattern_replay_cache (
     summary_json TEXT NOT NULL DEFAULT '{}',
     special_json TEXT NOT NULL DEFAULT '[]',
     normal_json TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS nightly_ecology_reports (
+    trade_date TEXT PRIMARY KEY,
+    regime_phase TEXT NOT NULL DEFAULT '',
+    regime_score REAL NOT NULL DEFAULT 0,
+    cycle_transition_tag TEXT NOT NULL DEFAULT '',
+    summary_json TEXT NOT NULL DEFAULT '{}',
+    report_md TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 """

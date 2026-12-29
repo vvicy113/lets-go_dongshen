@@ -46,7 +46,7 @@ DEFAULT_SPECIAL_CONFIG: Dict[str, Any] = {
     "zt_lookback_days": 10,
     "max_body_pct": 1.0,
     "min_amp_pct": 1.0,
-    "max_shrink_ratio": 0.68,
+    "max_shrink_ratio": 0.65,
     "max_bounce_days": 1,
     "max_bounce_ratio": 1.20,
     "max_bounce_vs_peak": 0.82,
@@ -314,17 +314,17 @@ def get_point_in_time_market_regime(
                 "label": f"周五冰点 ({zt_cnt}板)",
                 "special_delta": 10.0,
                 "normal_delta": -8.0,
-                "tip": "周五冰点(胜率59.7%/T+2 +2.41%)，Special可择优博周一修复；Normal仍控仓",
+                "tip": "周五冰点(全场最强隔夜溢价王：O1 +0.44%/高开63.7%/C1 +0.60%/T+2 +2.42%)，Special可择优博周一早盘；Normal仍控仓",
             }
         if prev_zt_cnt is not None and prev_zt_cnt < 40:
             return {
                 "zt_cnt": zt_cnt,
                 "regime": "连冰",
                 "light": "blue",
-                "label": f"连冰修复 ({zt_cnt}板)",
-                "special_delta": 6.0,
+                "label": f"连冰防惯性 ({zt_cnt}板)",
+                "special_delta": -2.0,
                 "normal_delta": -8.0,
-                "tip": "连续≥2日冰点，Special隔日反抽强(+0.56%/均高+3.39%)宜T+1冲高兑现；Normal控仓",
+                "tip": "V3.5实证：连冰加分属单期样本过拟合且T+2转负(-0.83%)，降为中性偏防守，仅聚焦绝对主线或等修复首日",
             }
         return {
             "zt_cnt": zt_cnt,
@@ -333,7 +333,7 @@ def get_point_in_time_market_regime(
             "label": f"首冰防刀 ({zt_cnt}板)",
             "special_delta": -10.0,
             "normal_delta": -14.0,
-            "tip": "退潮首日冰点极易惯性下杀(Special -0.68%/Normal -0.83%)，严禁左侧接飞刀！",
+            "tip": "退潮首日冰点极易惯性低开闷杀(隔夜核按2.6~3.0%/T+1 -0.50%~-0.56%)，硬锁S级严禁接飞刀！",
         }
     if zt_cnt <= 75:
         return {
@@ -343,7 +343,7 @@ def get_point_in_time_market_regime(
             "label": f"震荡甜点 ({zt_cnt}板)",
             "special_delta": 8.0,
             "normal_delta": 10.0,
-            "tip": "黄金出手区！震荡市 Special长上影 / Normal N1 跨14个月全胜",
+            "tip": "黄金出手区！震荡市 Special(40-65%长上影) / Normal(N1/N2A纯假阴/N4A) 跨三期T+1/T+2全胜",
         }
     return {
         "zt_cnt": zt_cnt,
@@ -352,7 +352,7 @@ def get_point_in_time_market_regime(
         "label": f"高潮预警 ({zt_cnt}板)",
         "special_delta": -12.0,
         "normal_delta": -12.0,
-        "tip": "高潮核雷区(>75板次日均值-0.34%/-0.38%)，严控出手或等分歧",
+        "tip": "高潮核雷区(>75板次日高开仅32~33%/T+1 -0.31%~-0.33%/T+2 -0.55%~-0.67%)，硬锁S级等分歧",
     }
 
 
@@ -532,15 +532,18 @@ def evaluate_doji_candidate(
     else:  # 长下影探底星 (empirical worst -0.20%)
         score += 3.0
 
-    # (3) Volume shrink sweet spot & purity
-    if 0.30 <= shrink_ratio < 0.58:
+    # (3) V3.5 Volume shrink sweet spot (2025H2–2026H2 clean PIT T+1 morning-exit calibration):
+    #   - 40%–65% is the true offensive sweet spot in 震荡 (H1 +2.96%, >=+2% 53.1%, C1 +0.23% 3/3 pos; 58–65% H1 +3.26%, C1 +0.36%, C2 +0.52%)
+    #   - <30% has low T+1 elasticity (H1 +1.79%, only 31.7% >=+2%), defensive only
+    #   - >=65% is a razor-sharp overnight cliff (O1 drops to -0.33%, O1<=-3% nuclear gap triples 2.0%->6.2%, BL 10.1%!)
+    if 0.40 <= shrink_ratio <= 0.65:
         score += 16.0
     elif shrink_ratio < 0.30:
-        score += 11.0
-    elif shrink_ratio < 0.65:
+        score += 8.0
+    elif shrink_ratio < 0.40:
         score += 9.0
     else:
-        score -= 6.0  # >=65% weak shrink penalty
+        score -= 6.0
     score += 7.0 if bounce_days == 0 else 2.0
 
     # (4) Structural support, body tightness & washout window
@@ -594,42 +597,42 @@ def evaluate_doji_candidate(
             seal_style=str(zt_info.get("zt_seal_style") or ""),
         )
         zt_qtag = zt_derived.get("zt_quality_tag") or ""
-        if zt_qtag == "放量烂板":
-            score -= 16.0
+        if zt_qtag in ("缩量一字", "放量一字"):
+            # V3.5 PIT audit: yizi Special is 3/3 negative (-0.30% ~ -0.63%)
+            score -= 8.0
             s_blocked_by_trigger = True
-        elif zt_qtag == "缩量一字":
+        elif zt_qtag == "弱封":
+            # V3.5 PIT audit: Special 弱封 is 3/3 negative (-0.32%, bl 9.3%)
             score -= 6.0
+        elif zt_qtag == "撤单漏单":
+            score -= 5.0
+        elif zt_qtag == "放量烂板":
+            # V3.5 PIT audit: in 10cm >=30亿 震荡, 放量烂板 is +0.07%/T+5 +0.45% (only toxic in 高潮 which already blocks S)
+            score -= 3.0
         elif zt_qtag in ("巨单强封", "强封锁筹", "健康换手"):
             score += 4.0
-        if int(zt_info.get("zt_open_times") or 0) == 0:
+        if int(zt_info.get("zt_open_times") or 0) == 0 and zt_qtag not in ("缩量一字", "放量一字"):
             score += 2.0
     elif trigger_type == "surge":
-        # V3.3 Empirical alpha: 10cm surge>=9% unsealed beats ZT on T+1..T+3 (stealth accumulation before sector start!)
+        # V3.5 Clean PIT audit: after removing static circ_mv leak, Special surge (-0.11%, 0/3 pos) trails ZT (-0.05%).
+        # Remove inverted V3.3 +5/+5 bonuses; keep as secondary reference without distorting ZT priority.
         tcl = float(trigger_close_pct) if trigger_close_pct is not None else 5.0
         if tcl >= 5.0:
             zt_qtag = "冲高强承接"
-            score += 5.0
         elif tcl >= 2.0:
             zt_qtag = "冲高试盘"
-            score += 2.0
+            score -= 2.0
         else:
             zt_qtag = "冲高回落"
-            score -= 4.0
+            score -= 6.0
             s_blocked_by_trigger = True
-        if sector_surge_3d >= 4:
-            score += 5.0
     else:  # broken board
-        # V3.3 Empirical: broken boards in Special underperform in normal days, EXCEPT ice-regime low-pos mis-kills
+        # V3.5 Clean PIT audit: broken-board ice exemption failed in 26H2 (-0.31% T+1 / -2.07% T+3); hard-block S.
         tcl = float(trigger_close_pct) if trigger_close_pct is not None else 4.0
-        reg_name = (market_regime or {}).get("regime") or ""
-        pre_runup = float((wave_info or {}).get("runup_60d") or 0.0)
         if tcl < 3.0:
             zt_qtag = "炸板深套"
             score -= 10.0
             s_blocked_by_trigger = True
-        elif reg_name in ("冰点(周五)", "连冰", "冰点") and pre_runup < 50.0:
-            zt_qtag = "冰点错杀炸板"
-            score += 4.0
         else:
             zt_qtag = "炸板分歧"
             score -= 6.0
@@ -643,6 +646,9 @@ def evaluate_doji_candidate(
     wi = wave_info or {}
     wave_num = int(wi.get("wave_num", 1))
     runup_60d = float(wi.get("runup_60d", 0.0))
+    trf_20d = float(wi.get("trf_20d", 0.0))
+    crash_rebound = bool(wi.get("crash_rebound", False))
+    wave2_seq_tag = str(wi.get("wave2_seq_tag") or "")
     wave_tag = str(wi.get("wave_tag") or "")
     wave_level = str(wi.get("wave_level") or "neutral")
     high_risk_pos = bool(wi.get("high_risk_pos", False))
@@ -685,7 +691,7 @@ def evaluate_doji_candidate(
                     stale_tag = "⏳连星滞留"
 
     score = round(max(10.0, min(99.0, score)), 1)
-    regime_block_s = bool((market_regime or {}).get("regime") == "高潮")
+    regime_block_s = bool((market_regime or {}).get("regime") in ("高潮", "首冰"))
     s_blocked_v34 = bool(s_blocked_by_trigger or high_risk_pos or price_cap_block_s or s_blocked_by_repeat or regime_block_s)
     # S-grade reserved for elite 10cm main-board setups (20cm is always ref_only, never S!)
     grade = (
@@ -811,6 +817,9 @@ def evaluate_doji_candidate(
         "sector_surge_3d": sector_surge_3d,
         "wave_num": wave_num,
         "runup_60d": runup_60d,
+        "trf_20d": trf_20d,
+        "crash_rebound": crash_rebound,
+        "wave2_seq_tag": wave2_seq_tag,
         "wave_tag": wave_tag,
         "wave_level": wave_level,
         "high_risk_pos": high_risk_pos,
@@ -1378,6 +1387,8 @@ def rollover_special_to_ssp(
 
     moved = 0
     for r in sp_rows:
+        if (r["board_type"] or "main") != "main":
+            continue
         code = r["ts_code"]
         ex_ssp = conn.execute(
             "SELECT * FROM special_pool_entries WHERE pool_type = 'ssp' AND pattern_id = ? AND ts_code = ?",

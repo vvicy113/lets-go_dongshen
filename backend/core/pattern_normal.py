@@ -50,9 +50,10 @@ SEEDED_SETTING_KEY = "normal_initial_seeded_v1"
 
 SUBTYPE_META: Dict[str, Dict[str, Any]] = {
     "N1": {"label": "N1 首阴急缩", "short": "首阴急缩", "base_score": 32.0},
-    "N2": {"label": "N2 探底/假阴承接", "short": "探底/假阴", "base_score": 4.0},
+    "N2A": {"label": "N2A 假阴真阳(T+1)", "short": "假阴真阳", "base_score": 26.0},
+    "N2": {"label": "N2 长下影探底(慎)", "short": "长下影探底", "base_score": 2.0},
     "N3": {"label": "N3 阶梯回踩均线", "short": "回踩均线", "base_score": 15.0},
-    "N4": {"label": "N4 横盘/企稳小阳", "short": "横盘/企稳", "base_score": 17.0},
+    "N4": {"label": "N4 高位横盘微阴", "short": "高位横盘", "base_score": 17.0},
 }
 
 DEFAULT_NORMAL_CONFIG: Dict[str, Any] = {
@@ -62,7 +63,7 @@ DEFAULT_NORMAL_CONFIG: Dict[str, Any] = {
     "max_body_pct": 5.5,
     "max_drop_pct": -6.5,
     "max_upper_shadow_yin": 4.0,
-    "max_shrink_ratio": 0.70,
+    "max_shrink_ratio": 0.65,
     "max_bounce_days": 1,
     "max_bounce_ratio": 1.18,
     "max_bounce_vs_peak": 0.80,
@@ -403,24 +404,27 @@ def evaluate_normal_candidate(
     prev_pct = float(prev_b.get("pct_chg") or 0.0)
     matched_subtypes: List[str] = []
 
-    # N1: 首阴急缩 (D+1~2, bearish pullback -6%~-0.5%, hold ZT open, shrink <= 68%)
-    if days_since_zt in (1, 2) and -6.0 <= pct_chg <= -0.5 and c < o and hold_zt_open and shrink_ratio <= 0.68:
+    # N1: 首阴急缩 (D+1~2, bearish pullback -6%~-0.5%, hold ZT open, shrink <= 65%)
+    if days_since_zt in (1, 2) and -6.0 <= pct_chg <= -0.5 and c < o and hold_zt_open and shrink_ratio <= 0.65:
         matched_subtypes.append("N1")
 
-    # N2: 探底承接 / 假阴真阳 (long lower shadow >=2% OR high-open pseudo-yin pct >= -0.5%, shrink <= 65%)
+    # V3.5 Split N2: N2A 纯假阴真阳 (exclude long-lower! 震荡 O1=+0.07%, 隔夜核按0.8%, C1=+0.55% 3/3 pos, C2=+0.81%)
+    # vs N2 长下影探底 (O1=-0.28%, C1=-0.47% 0/3 pos, BL 11.8%, C2=-0.81%)
     is_pseudo_yin = bool(o > pc and c < o and pct_chg >= -0.5)
     is_long_lower = bool(lower_shadow >= 2.0 and lower_shadow >= upper_shadow * 1.3 and -4.5 <= pct_chg <= 3.5)
-    if shrink_ratio <= 0.65 and (is_pseudo_yin or is_long_lower):
+    if shrink_ratio <= 0.65 and is_pseudo_yin and not is_long_lower:
+        matched_subtypes.append("N2A")
+    elif shrink_ratio <= 0.65 and is_long_lower:
         matched_subtypes.append("N2")
 
     # N3: 阶梯连缩回踩均线 (D+2~5, multi-day shrink <= 55%, body <= 4%, near MA5/MA10)
     if 2 <= days_since_zt <= 5 and len(seq) >= 3 and shrink_ratio <= 0.55 and body_pct <= 4.0 and -4.5 <= pct_chg <= 2.0 and near_ma:
         matched_subtypes.append("N3")
 
-    # N4: 高位强势横盘 / 地量企稳小阳 (D+2~6, shrink <= 60%)
-    is_strong_flat = bool(zt_close > 0 and c >= zt_close * 0.97 and abs(pct_chg) <= 3.0 and hold_zt_open)
-    is_stabilizing_red = bool(0.5 <= pct_chg <= 4.5 and c > o and prev_pct < 0 and near_ma)
-    if 2 <= days_since_zt <= 6 and shrink_ratio <= 0.60 and (is_strong_flat or is_stabilizing_red):
+    # V3.5 Split N4: Only N4 高位横盘微阴/平 (pct < 0.5%, 震荡 +0.24% 3/3 pos / T+5 +0.85%);
+    # falsified 阳线企稳 (pct >= 0.5%, -0.11%) is no longer rewarded!
+    is_strong_flat = bool(zt_close > 0 and c >= zt_close * 0.97 and -3.0 <= pct_chg < 0.5 and hold_zt_open)
+    if 2 <= days_since_zt <= 6 and shrink_ratio <= 0.60 and is_strong_flat:
         matched_subtypes.append("N4")
 
     if not matched_subtypes:
@@ -504,9 +508,14 @@ def evaluate_normal_candidate(
     price_cap_level = str(pc_v34["price_cap_level"])
     price_cap_delta = float(pc_v34["price_cap_delta"])
     price_cap_block_s = bool(pc_v34["price_cap_block_s"])
-    # 4. Volume shrink purity & depth
+    # 4. V3.5 Monotonic volume shrink purity & depth (<35% +10 > 35-50% +7 > 50-65% +4)
     score += 6.0 if bounce_days == 0 else 2.0
-    score += 8.0 if shrink_ratio <= 0.55 else 4.0
+    if shrink_ratio < 0.35:
+        score += 10.0
+    elif shrink_ratio <= 0.50:
+        score += 7.0
+    else:
+        score += 4.0
     # 5. Structural support precision
     if hold_zt_open and near_ma:
         score += 10.0
@@ -519,32 +528,35 @@ def evaluate_normal_candidate(
         score += 10.0
     elif theme_hit:
         score += 6.0
-    # 7. Prior trigger quality guardrail (ZT vs V3.3 surge/broken empirical calibration)
+    # 7. V3.5 Prior trigger quality guardrail (2025H2–2026H2 clean PIT audit)
     s_blocked_by_trigger = False
     if trigger_type == "zt":
-        if zt_qtag == "放量烂板":
-            score -= 15.0
+        if zt_qtag in ("缩量一字", "放量一字"):
+            score -= 6.0
             s_blocked_by_trigger = True
+        elif zt_qtag == "撤单漏单":
+            score -= 5.0
+        elif zt_qtag == "放量烂板":
+            # In 10cm >=30亿 震荡, Normal 放量烂板 is +0.19%/T+5 +0.39%; remove old -15/S-block
+            score -= 2.0
         elif zt_qtag in ("巨单强封", "强封锁筹", "健康换手"):
             score += 3.0
     elif trigger_type == "surge":
+        # V3.5 Clean PIT: Normal 震荡 + surge(close>=+5%) is 3/3 pos (+0.24% T+1 / +0.51% T+3, bl 3.3%)!
         if zt_qtag == "冲高强承接":
-            score += 6.0
+            score += 4.0
         elif zt_qtag == "冲高试盘":
-            score += 3.0
-        else:
-            score -= 4.0
+            score -= 2.0
             s_blocked_by_trigger = True
-        if sector_surge_3d >= 4:
-            score += 5.0
-    else:  # broken
-        if zt_qtag == "低位缩量反包":
-            score += 3.0
-        elif zt_qtag == "炸板深套":
+        else:
+            score -= 6.0
+            s_blocked_by_trigger = True
+    else:  # broken — V3.5 clean PIT: remove falsified 低位缩量反包 exemption, hard-block S
+        if zt_qtag == "炸板深套":
             score -= 10.0
             s_blocked_by_trigger = True
         else:
-            score -= 5.0
+            score -= 6.0
             s_blocked_by_trigger = True
     # 8. Strict point-in-time Day-T market regime traffic light
     if market_regime:
@@ -553,6 +565,9 @@ def evaluate_normal_candidate(
     wi = wave_info or {}
     wave_num = int(wi.get("wave_num", 1))
     runup_60d = float(wi.get("runup_60d", 0.0))
+    trf_20d = float(wi.get("trf_20d", 0.0))
+    crash_rebound = bool(wi.get("crash_rebound", False))
+    wave2_seq_tag = str(wi.get("wave2_seq_tag") or "")
     wave_tag = str(wi.get("wave_tag") or "")
     wave_level = str(wi.get("wave_level") or "neutral")
     high_risk_pos = bool(wi.get("high_risk_pos", False))
@@ -718,6 +733,9 @@ def evaluate_normal_candidate(
         "sector_surge_3d": sector_surge_3d,
         "wave_num": wave_num,
         "runup_60d": runup_60d,
+        "trf_20d": trf_20d,
+        "crash_rebound": crash_rebound,
+        "wave2_seq_tag": wave2_seq_tag,
         "wave_tag": wave_tag,
         "wave_level": wave_level,
         "high_risk_pos": high_risk_pos,
@@ -1270,6 +1288,8 @@ def rollover_normal_to_ssn(
 
     moved = 0
     for r in norm_rows:
+        if (r["board_type"] or "main") != "main":
+            continue
         if not _grade_qualifies_for_ssn(r["pattern_grade"], min_grade):
             continue
         code = r["ts_code"]
