@@ -269,7 +269,7 @@ def _scan_3b_deep_shrink_setups(
     ).fetchall():
         bars_by_code[r["ts_code"]].append(dict(r))
 
-    # Exclude stocks still limit-up today
+    # Exclude stocks still limit-up OR limit-down today (catches 2026 27% one-word limit-down poison!)
     zt_today = {
         r[0]
         for r in conn.execute(
@@ -277,11 +277,18 @@ def _scan_3b_deep_shrink_setups(
             [td, *codes],
         ).fetchall()
     }
+    dt_today = {
+        r[0]
+        for r in conn.execute(
+            f"SELECT ts_code FROM limit_down_records WHERE trade_date = ? AND ts_code IN ({c_ph})",
+            [td, *codes],
+        ).fetchall()
+    }
 
     setups: List[Dict[str, Any]] = []
     for d in dragons:
         tc = d["ts_code"]
-        if tc in zt_today:
+        if tc in zt_today or tc in dt_today:
             continue
         mv = float(pit_mv.get(tc) or d.get("zt_circ_mv") or 0.0)
         if 0 < mv < 30.0:
@@ -303,6 +310,10 @@ def _scan_3b_deep_shrink_setups(
         pct = float(today_b["pct_chg"] or 0)
         vol_t = float(today_b["vol"] or 0)
         if o <= 0 or c <= 0 or vol_t <= 0:
+            continue
+        # Hard guard: exclude locked/near limit-downs (一字跌停 has body_pct=0% and tiny volume,
+        # which caused 82/302=27.2% poisoned 2026 signals with O1=-7.99%, C1=-5.83%, Nuke=92.7%!)
+        if pct <= -8.5 or c <= round(pc * 0.908, 2):
             continue
         body_pct = abs(c - o) / pc * 100.0
         if body_pct > 4.0:

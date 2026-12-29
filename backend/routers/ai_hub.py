@@ -1,5 +1,5 @@
 """AI-First Real-Time Intelligence Hub Router (`/api/ai-hub/*`)."""
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Query
 from pydantic import BaseModel
@@ -144,11 +144,14 @@ class RiskAuditPayload(BaseModel):
     trade_date: Optional[str] = None
     live: Optional[bool] = None
     include_holdings: bool = False
+    include_l2: bool = False
+    l2_mode: str = "auto"
+    strategy_hints: Optional[Dict[str, str]] = None
 
 
 @router.post("/risk-audit")
 def api_ai_hub_risk_audit(payload: RiskAuditPayload):
-    """V3.5 Mandatory 8-Dimension Proactive Risk Red-Card Engine (VETO / CAUTION / PASS + Anti-Panic Shield)."""
+    """V3.6 Mandatory 8+1 Dimension Proactive Risk Red-Card Engine (VETO / CAUTION / PASS + Optional Super L2 Microstructure)."""
     with db_session() as conn:
         return evaluate_stock_risk_cards(
             conn,
@@ -157,7 +160,76 @@ def api_ai_hub_risk_audit(payload: RiskAuditPayload):
             trade_date=payload.trade_date,
             live=payload.live,
             include_holdings=payload.include_holdings,
+            include_l2=payload.include_l2,
+            l2_mode=payload.l2_mode,
+            strategy_hints=payload.strategy_hints,
         )
+
+
+class L2RadarPayload(BaseModel):
+    stocks: List[str] = []
+    mode: str = "auto"  # 'auto' | 'tail' | 'morning' | 'both'
+    trade_date: Optional[str] = None
+    live: Optional[bool] = None
+    include_holdings: bool = True
+    strategy_hints: Optional[Dict[str, str]] = None
+
+
+def _run_l2_radar(
+    conn,
+    raw_stocks: List[str],
+    mode: str,
+    trade_date: Optional[str],
+    live: Optional[bool],
+    include_holdings: bool,
+    strategy_hints: Optional[Dict[str, str]] = None,
+):
+    from backend.core.ai_hub import _resolve_stock_inputs
+    from backend.core.feed.super_l2 import evaluate_l2_microstructure
+
+    inputs = list(raw_stocks or [])
+    if include_holdings or not inputs:
+        for r in conn.execute("SELECT ts_code FROM active_positions WHERE status='holding'").fetchall():
+            if r["ts_code"] not in inputs:
+                inputs.append(r["ts_code"])
+    codes = _resolve_stock_inputs(conn, inputs)
+    return evaluate_l2_microstructure(
+        conn,
+        codes,
+        mode=mode,
+        trade_date=trade_date,
+        live=live,
+        strategy_hints=strategy_hints,
+    )
+
+
+@router.post("/l2-radar")
+def api_ai_hub_l2_radar_post(payload: L2RadarPayload):
+    """V3.6 Super Level2 Microstructure Radar (Tail Triple-Trap Rule C + 4-Tier Active Flow + 09:35 Flash-Cancel & Anti-Panic Shield)."""
+    with db_session() as conn:
+        return _run_l2_radar(
+            conn,
+            payload.stocks,
+            payload.mode,
+            payload.trade_date,
+            payload.live,
+            payload.include_holdings,
+            payload.strategy_hints,
+        )
+
+
+@router.get("/l2-radar")
+def api_ai_hub_l2_radar_get(
+    stocks: Optional[str] = Query(None, description="可选逗号分隔股票代码或中文名，默认自动包含当前实盘持仓"),
+    mode: str = Query("auto", description="auto | tail | morning | both"),
+    trade_date: Optional[str] = Query(None, description="可选交易日 YYYY-MM-DD"),
+    live: Optional[bool] = Query(None),
+    include_holdings: bool = Query(True),
+):
+    """GET alias for Super Level2 Microstructure Radar."""
+    raw = [s.strip() for s in (stocks or "").split(",") if s.strip()] if stocks else []
+    with db_session() as conn:
+        return _run_l2_radar(conn, raw, mode, trade_date, live, include_holdings)
 
 
 @router.get("/intraday-monitor")

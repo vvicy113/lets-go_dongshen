@@ -57,6 +57,9 @@ def evaluate_stock_risk_cards(
     trade_date: Optional[str] = None,
     live: Optional[bool] = None,
     include_holdings: bool = False,
+    include_l2: bool = False,
+    l2_mode: str = "auto",
+    strategy_hints: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """
     Run mandatory 8-dimension proactive risk audit on target stocks (and/or active holdings).
@@ -113,6 +116,23 @@ def evaluate_stock_risk_cards(
 
     pit_mv_map = resolve_pit_circ_mv_map(conn, codes, td)
     pit_st_set = resolve_pit_st_set(conn, codes, td)
+
+    l2_map: Dict[str, Dict[str, Any]] = {}
+    if include_l2 and codes:
+        try:
+            from backend.core.feed.super_l2 import evaluate_l2_microstructure
+
+            l2_res = evaluate_l2_microstructure(
+                conn,
+                codes,
+                mode=l2_mode,
+                trade_date=td,
+                live=use_live,
+                strategy_hints=strategy_hints,
+            )
+            l2_map = l2_res.get("items") or {}
+        except Exception:
+            l2_map = {}
 
     q_map: Dict[str, Dict[str, Any]] = {}
     if use_live:
@@ -742,6 +762,48 @@ def evaluate_stock_risk_cards(
                         )
                     )
 
+        # ------------------------------------------------------------------
+        # 9. Optional Super Level2 Microstructure Red Cards & Morning Shield (V3.6)
+        # ------------------------------------------------------------------
+        l2_item = l2_map.get(tc)
+        if l2_item and l2_item.get("ok"):
+            for rf in l2_item.get("red_flags") or []:
+                code_str = str(rf.get("code") or "")
+                # Candidate mode focuses on buy-side tail traps & 4-tier dump; holding mode focuses on morning flash-cancel & 4-tier dump
+                if eff_mode == "holding" and code_str == "L2_TAIL_DOUBLE_TRAP":
+                    continue
+                if eff_mode == "candidate" and code_str == "L2_M5_FLASH_CANCEL_TRAP":
+                    continue
+                red_cards.append(
+                    _make_card(
+                        "L2微结构红牌",
+                        code_str or "L2_RED",
+                        str(rf.get("title") or "L2微结构风险"),
+                        str(rf.get("detail") or ""),
+                        int(rf.get("weight") or 24),
+                    )
+                )
+            for af in l2_item.get("amber_flags") or []:
+                amber_cards.append(
+                    _make_card(
+                        "L2微结构预警",
+                        str(af.get("code") or "L2_AMBER"),
+                        str(af.get("title") or "L2微结构警示"),
+                        str(af.get("detail") or ""),
+                        int(af.get("weight") or 10),
+                    )
+                )
+            for sh in l2_item.get("anti_panic_shields") or []:
+                shields.append(
+                    _make_card(
+                        "L2防错杀护盾",
+                        str(sh.get("code") or "L2_SHIELD"),
+                        str(sh.get("title") or "L2防错杀护盾"),
+                        str(sh.get("detail") or ""),
+                        0,
+                    )
+                )
+
         risk_score = min(100, sum(c["weight"] for c in red_cards) + sum(c["weight"] for c in amber_cards))
         if red_cards or risk_score >= 70:
             verdict = "VETO"
@@ -771,6 +833,19 @@ def evaluate_stock_risk_cards(
                 "red_cards": red_cards,
                 "amber_cards": amber_cards,
                 "anti_panic_shields": shields,
+                "l2_micro": (
+                    {
+                        "verdict": l2_item.get("verdict"),
+                        "tail_trap_count": l2_item.get("tail_trap_count"),
+                        "positive_tags": l2_item.get("positive_tags") or [],
+                        "tail": l2_item.get("tail"),
+                        "morning": l2_item.get("morning"),
+                        "live_orderbook": l2_item.get("live_orderbook"),
+                        "tier_stats": l2_item.get("tier_stats"),
+                    }
+                    if l2_item
+                    else None
+                ),
             }
         )
 

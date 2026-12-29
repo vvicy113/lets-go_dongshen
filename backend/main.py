@@ -58,6 +58,12 @@ async def on_startup() -> None:
 
 @app.on_event("shutdown")
 async def on_shutdown() -> None:
+    try:
+        from backend.core.feed.super_l2 import shutdown_super_l2_gateway
+
+        shutdown_super_l2_gateway()
+    except Exception:
+        pass
     await auto_scheduler.stop()
 
 

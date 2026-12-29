@@ -802,6 +802,8 @@ DEFAULT_SETTINGS = {
     "risk_allow_st": "0",
     "auto_schedule_enabled": "1",
     "weekly_zt_share_url": "http://39.98.238.239:8080/share/xEvUltk-",
+    "super_l2_api_key": "",
+    "super_l2_enabled": "1",
 }
 
 DEFAULT_ALERT_RULES = [

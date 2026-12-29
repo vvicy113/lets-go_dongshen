@@ -162,7 +162,7 @@ def api_health_matrix(days: int = 5):
 
         ai_rows = dict(
             conn.execute(
-                "SELECT key, value FROM app_settings WHERE key IN ('ai_provider_base_url', 'ai_model', 'ai_api_key', 'tushare_token')"
+                "SELECT key, value FROM app_settings WHERE key IN ('ai_provider_base_url', 'ai_model', 'ai_api_key', 'tushare_token', 'super_l2_api_key', 'super_l2_enabled')"
             ).fetchall()
         )
         overall = "ok"
@@ -180,6 +180,8 @@ def api_health_matrix(days: int = 5):
         "ai_configured": bool((ai_rows.get("ai_api_key") or "").strip()),
         "ai_model": (ai_rows.get("ai_model") or "deepseek-chat").strip() or "deepseek-chat",
         "tushare_configured": bool((ai_rows.get("tushare_token") or "").strip()),
+        "super_l2_configured": bool((ai_rows.get("super_l2_api_key") or "").strip()),
+        "super_l2_enabled": (ai_rows.get("super_l2_enabled") or "1").strip() != "0",
     }
 
 
@@ -241,6 +243,8 @@ class SettingsUpdateRequest(BaseModel):
     risk_allow_st: Optional[bool] = None
     auto_schedule_enabled: Optional[bool] = None
     weekly_zt_share_url: Optional[str] = None
+    super_l2_api_key: Optional[str] = None
+    super_l2_enabled: Optional[bool] = None
 
 
 @router.post("/settings")
@@ -254,6 +258,7 @@ def api_update_settings(req: SettingsUpdateRequest):
         ("ai_api_key", req.ai_api_key),
         ("ai_model", req.ai_model),
         ("weekly_zt_share_url", req.weekly_zt_share_url),
+        ("super_l2_api_key", req.super_l2_api_key),
     ]
     for k, v in str_fields:
         if v is not None:
@@ -270,6 +275,8 @@ def api_update_settings(req: SettingsUpdateRequest):
         updates.append(("risk_allow_st", "1" if req.risk_allow_st else "0"))
     if req.auto_schedule_enabled is not None:
         updates.append(("auto_schedule_enabled", "1" if req.auto_schedule_enabled else "0"))
+    if req.super_l2_enabled is not None:
+        updates.append(("super_l2_enabled", "1" if req.super_l2_enabled else "0"))
 
     if updates:
         with db_session() as conn:
@@ -281,6 +288,21 @@ def api_update_settings(req: SettingsUpdateRequest):
                 updates,
             )
     return {"ok": True}
+
+
+class SuperL2TestRequest(BaseModel):
+    super_l2_api_key: Optional[str] = None
+
+
+@router.post("/super-l2/test")
+def api_test_super_l2(req: SuperL2TestRequest):
+    from backend.core.feed.super_l2 import get_super_l2_config, test_super_l2_connection
+
+    key = (req.super_l2_api_key or "").strip()
+    if not key:
+        with db_session() as conn:
+            key = get_super_l2_config(conn).get("api_key") or ""
+    return test_super_l2_connection(key)
 
 
 class TushareTestRequest(BaseModel):

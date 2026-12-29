@@ -1450,6 +1450,8 @@ def get_data_coverage(conn: sqlite3.Connection) -> Dict[str, Any]:
             "auto_schedule_enabled": settings.get("auto_schedule_enabled", "1") != "0",
             "weekly_zt_share_url": settings.get("weekly_zt_share_url", "http://39.98.238.239:8080/share/xEvUltk-"),
             "weekly_zt_last_sync_at": settings.get("weekly_zt_last_sync_at", ""),
+            "has_super_l2_api_key": bool(settings.get("super_l2_api_key")),
+            "super_l2_enabled": settings.get("super_l2_enabled", "1") != "0",
         },
         "recent_jobs": jobs,
     }
