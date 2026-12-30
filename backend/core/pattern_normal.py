@@ -74,7 +74,7 @@ DEFAULT_NORMAL_CONFIG: Dict[str, Any] = {
     "exclude_leaky_zt": False,
     "use_projected_vol_intraday": True,
     "rollover_time": "09:15",
-    "ssn_auto_min_grade": "S",  # 'S' | 'A' | 'ALL'
+    "ssn_auto_min_grade": "ALL",  # 'S' | 'A' | 'ALL' (S+A+B)
     "ssn_expire_track_days": 5,
     "ssn_expire_zt_days": 10,
     "ssn_remove_on_breakdown": True,
@@ -122,8 +122,8 @@ def save_normal_config(conn: sqlite3.Connection, patch: Dict[str, Any]) -> Dict[
     cfg["min_circ_mv_yi"] = max(0.0, min(500.0, float(cfg.get("min_circ_mv_yi", 30.0))))
     cfg["exclude_leaky_zt"] = bool(cfg["exclude_leaky_zt"])
     cfg["use_projected_vol_intraday"] = bool(cfg["use_projected_vol_intraday"])
-    grade_v = str(cfg.get("ssn_auto_min_grade") or "S").upper()
-    cfg["ssn_auto_min_grade"] = grade_v if grade_v in ("S", "A", "ALL") else "S"
+    grade_v = str(cfg.get("ssn_auto_min_grade") or "ALL").upper()
+    cfg["ssn_auto_min_grade"] = grade_v if grade_v in ("S", "A", "ALL") else "ALL"
     cfg["ssn_expire_track_days"] = max(2, min(15, int(cfg["ssn_expire_track_days"])))
     cfg["ssn_expire_zt_days"] = max(5, min(20, int(cfg["ssn_expire_zt_days"])))
     cfg["ssn_remove_on_breakdown"] = bool(cfg["ssn_remove_on_breakdown"])
@@ -166,7 +166,7 @@ def get_normal_window_status(conn: sqlite3.Connection, cfg: Optional[Dict[str, A
         active_date = today
     elif is_trading and hhmm > "15:02":
         phase = "post_close_frozen"
-        phase_label = f"今日已定格 · 次日 {rollover_time} S级自动入 SSN"
+        phase_label = f"今日已定格 · 次日 {rollover_time} 全量(S+A+B)自动入 SSN"
         is_live_scan = False
         active_date = today
     elif is_trading and rollover_time <= hhmm < "09:30":
@@ -1428,7 +1428,7 @@ def sync_normal_watchlist_groups(conn: sqlite3.Connection, ref_date: str) -> Dic
         items=ssn_items,
         meta={
             "pool": "ssn",
-            "desc": "早盘自动承接昨日Normal S级标的（支持手动移入），跟踪超5交易日无新涨停或破位自动淘汰",
+            "desc": "早盘自动承接昨日Normal全量(S+A+B)标的（支持手动移入），跟踪超5交易日无新涨停或破位自动淘汰",
         },
     )
     return {"normal": norm_cnt, "ssn": ssn_cnt}
