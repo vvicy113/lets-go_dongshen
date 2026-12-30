@@ -215,19 +215,62 @@ def compute_wave_position_batch(
         if di is not None:
             bars_by_code_idx[tc][di] = d
 
-    # Batch-load 20-day free-float turnover `turnover_rate_f` (fallback `turnover_rate`) strictly <= target_date
-    trf_20d_map: Dict[str, float] = defaultdict(float)
-    trf_has_today: set = set()
-    for r in conn.execute(
+    # Batch-load 20-day free-float turnover `turnover_rate_f` strictly <= target_date.
+    # Fix P0 data hygiene: when `turnover_rate_f` is NULL on recent days (e.g. feed gap),
+    # estimate free-float turnover using each stock's own last known `turnover_rate_f / turnover_rate`
+    # ratio (clamped to [1.0, 3.5]) strictly <= target_date rather than silently undercounting ~1.9x.
+    trf_rows = conn.execute(
         f"""
-        SELECT ts_code, trade_date, COALESCE(turnover_rate_f, turnover_rate, 0) AS trf
+        SELECT ts_code, trade_date, turnover_rate_f, turnover_rate
         FROM daily_basic_ext
         WHERE trade_date >= ? AND trade_date <= ? AND ts_code IN ({c_ph})
+        ORDER BY ts_code, trade_date ASC
         """,
         [trf20_min_date, target_date, *clean],
-    ).fetchall():
+    ).fetchall()
+
+    trf_ratio_map: Dict[str, float] = {}
+    codes_needing_ratio: set = set()
+    for r in trf_rows:
         tc = r["ts_code"]
-        trf_20d_map[tc] += float(r["trf"] or 0.0)
+        trf_v = r["turnover_rate_f"]
+        tr_v = r["turnover_rate"]
+        if trf_v is not None and tr_v is not None and float(tr_v) > 0.01 and float(trf_v) > 0.0:
+            ratio = float(trf_v) / float(tr_v)
+            trf_ratio_map[tc] = max(1.0, min(3.5, ratio))
+        elif trf_v is None and tr_v is not None and float(tr_v) > 0.0:
+            codes_needing_ratio.add(tc)
+
+    # If a stock had NULL `turnover_rate_f` throughout the 20d window, look back briefly <= target_date
+    missing_ratio_codes = sorted(codes_needing_ratio - set(trf_ratio_map.keys()))
+    if missing_ratio_codes:
+        m_ph = ",".join("?" for _ in missing_ratio_codes)
+        for r in conn.execute(
+            f"""
+            SELECT ts_code, turnover_rate_f, turnover_rate
+            FROM daily_basic_ext
+            WHERE trade_date <= ? AND ts_code IN ({m_ph})
+              AND turnover_rate_f IS NOT NULL AND turnover_rate > 0.01
+            ORDER BY trade_date DESC
+            """,
+            [target_date, *missing_ratio_codes],
+        ).fetchall():
+            tc = r["ts_code"]
+            if tc not in trf_ratio_map:
+                ratio = float(r["turnover_rate_f"]) / float(r["turnover_rate"])
+                trf_ratio_map[tc] = max(1.0, min(3.5, ratio))
+
+    trf_20d_map: Dict[str, float] = defaultdict(float)
+    trf_has_today: set = set()
+    for r in trf_rows:
+        tc = r["ts_code"]
+        if r["turnover_rate_f"] is not None:
+            eff_trf = float(r["turnover_rate_f"])
+        elif r["turnover_rate"] is not None:
+            eff_trf = float(r["turnover_rate"]) * trf_ratio_map.get(tc, 1.0)
+        else:
+            eff_trf = 0.0
+        trf_20d_map[tc] += eff_trf
         if r["trade_date"] == target_date:
             trf_has_today.add(tc)
 
@@ -284,7 +327,7 @@ def compute_wave_position_batch(
                 bl.append(live_b)
             bars_by_code_idx[tc][cur_i] = live_b
             if tc not in trf_has_today and q.get("turnover_rate"):
-                trf_20d_map[tc] += float(q.get("turnover_rate") or 0.0)
+                trf_20d_map[tc] += float(q.get("turnover_rate") or 0.0) * trf_ratio_map.get(tc, 1.0)
             if cur_i not in ev_by_code[tc]:
                 is_20 = tc.startswith(("300", "301", "688"))
                 if q.get("is_limit_up"):
@@ -335,37 +378,9 @@ def compute_wave_position_batch(
         wave2_seq_tag = str(pw["wave2_seq_tag"] or "")
         wave2_multi_day = bool(pw["wave2_multi_day"])
 
-        # V3.5 Orthogonal 3-Factor Scoring (no HH/Box overfit, no 25% false reset!)
+        # V3.8 Slim: Pure factual wave/turnover/position risk flags — zero black-box score delta!
         delta = 0.0
-        high_risk_pos = False
-
-        if trf20 >= 350.0:
-            delta -= 10.0
-            high_risk_pos = True
-        elif trf20 >= 200.0:
-            delta -= 4.0
-
-        if runup60 >= 100.0:
-            delta -= 10.0
-            high_risk_pos = True
-        elif runup60 >= 70.0:
-            delta -= 4.0
-
-        if crash_rebound:
-            delta -= 5.0
-        elif wave_num <= 1 and trf20 < 150.0 and runup60 < 45.0:
-            delta += 3.0
-        elif wave_num >= 3:
-            if trf20 >= 200.0:
-                delta -= 8.0
-                high_risk_pos = True
-            else:
-                delta -= 4.0
-        elif wave_num == 2:
-            if wave2_seq_tag == "✨炸调板洗盘":
-                delta += 2.0
-            elif wave2_multi_day:
-                delta -= 3.0
+        high_risk_pos = bool(trf20 >= 350.0 or runup60 >= 100.0 or (wave_num >= 3 and trf20 >= 200.0))
 
         if runup60 >= 100.0:
             wave_tag, wave_level = "翻倍高位", "danger"
@@ -435,10 +450,10 @@ def _analyze_1min_points(pts: List[Tuple[str, float, float, float]]) -> Optional
     dn_v = sum(v for v, r in br if r < -0.05)
     top10_bias = (up_v - dn_v) / (up_v + dn_v) if (up_v + dn_v) > 0 else 0.0
 
-    # Conservative badge + light penalty only for confirmed fishing-line distribution
+    # V3.8 Slim: Factual 1-min microstructure tag only — zero hidden score deduction
     micro_delta = 0.0
     if fishing_line:
-        micro_tag, micro_level, micro_delta = "钓鱼线警报", "danger", -4.0
+        micro_tag, micro_level = "钓鱼线警报", "danger"
     elif top10_bias <= -0.35 or (peak_time < "10:30" and peak_ret <= -0.8):
         micro_tag, micro_level = "早盘洗筹", "good"
     elif top10_bias >= 0.35 or peak_ret >= 1.0:
@@ -871,17 +886,9 @@ def compute_price_cap_v34(
     board_type: str = "main",
 ) -> Dict[str, Any]:
     """
-    V3.5 Pruned 3-Tier Price × PIT Circulating Market Cap Matrix
-    (calibrated on 2025H2–2026H2 clean PIT daily_basic_ext, half the rules, 3/3 monotonic OOS):
-      - Special (GOOD - AVOID = +0.23%, 3/3 strictly monotonic):
-          AVOID (-6, blkS): 100–200亿 (-0.17% 3/3 neg), >=200亿 non-ZT, >=200亿 & <10元, >=50元 & <50亿
-          GOOD  (+7):       5–10元 & 30–100亿, >=50元 & >=200亿 ZT (+0.28% / T+3 +0.89%), 20–30元 & 30–50亿
-          Pruned OOS failures: 3–5×30–50, 30–50×50–100/200, jagged 40–50 sub-split, harsh <2元 -8 block.
-      - Normal (GOOD - AVOID = +0.36%, T+3 spread +0.64%):
-          AVOID (blkS):     <3元 (-16, 3/3 neg), 50–100亿 & >=30元 (-10, 3/3 neg -0.38%),
-                            50–100亿 & <20元 (-6, fixes V3.4 inversion), 100–200亿 & 5–10元 (-5)
-          GOOD  (+10):      >=200亿 & >=3元 (excl. 10–20元), 100–200亿 & 10–50元
-          Pruned OOS failures: 100–200×>=50元 (-0.56% in 25H2), 30–100×20–30元 (-0.04%).
+    V3.8 Slim: Retired V3.4/V3.5 Price × Circulating Market Cap black-box scoring matrix.
+    Universe floor (>=30亿 / 10cm main board / non-ST / non-STAR / non-BSE) already handles liquidity.
+    Kept as a clean no-op stub for schema/API backward compatibility.
     """
     if board_type != "main":
         return {
@@ -890,52 +897,12 @@ def compute_price_cap_v34(
             "price_cap_level": "neutral",
             "price_cap_block_s": True,
         }
-
-    p = float(close_price or 0.0)
-    mv = float(circ_mv or 0.0)
-    if p <= 0 or mv <= 0:
-        return {
-            "price_cap_delta": 0.0,
-            "price_cap_tag": "",
-            "price_cap_level": "neutral",
-            "price_cap_block_s": False,
-        }
-
-    if strategy == "special":
-        if 100.0 <= mv < 200.0:
-            return {"price_cap_delta": -6.0, "price_cap_tag": "⚠️百亿Special洼地", "price_cap_level": "danger", "price_cap_block_s": True}
-        if mv >= 200.0 and trigger_type != "zt":
-            return {"price_cap_delta": -6.0, "price_cap_tag": "⚠️大盘非板试盘", "price_cap_level": "danger", "price_cap_block_s": True}
-        if mv >= 200.0 and p < 10.0:
-            return {"price_cap_delta": -6.0, "price_cap_tag": "⚠️大盘低价弱区", "price_cap_level": "danger", "price_cap_block_s": True}
-        if p >= 50.0 and mv < 50.0:
-            return {"price_cap_delta": -6.0, "price_cap_tag": "⚠️小盘超高价弱区", "price_cap_level": "danger", "price_cap_block_s": True}
-        if p >= 50.0 and mv >= 200.0 and trigger_type == "zt":
-            return {"price_cap_delta": 7.0, "price_cap_tag": "🚀大盘高价真板星", "price_cap_level": "good", "price_cap_block_s": False}
-        if 5.0 <= p < 10.0 and 30.0 <= mv < 100.0:
-            return {"price_cap_delta": 7.0, "price_cap_tag": "🎯轻盘低价稳星", "price_cap_level": "good", "price_cap_block_s": False}
-        if 20.0 <= p < 30.0 and 30.0 <= mv < 50.0:
-            return {"price_cap_delta": 5.0, "price_cap_tag": "🎯轻盘中价星", "price_cap_level": "good", "price_cap_block_s": False}
-        if p < 2.0:
-            return {"price_cap_delta": -2.0, "price_cap_tag": "低价<2元提醒", "price_cap_level": "warn", "price_cap_block_s": False}
-        return {"price_cap_delta": 0.0, "price_cap_tag": "常规区间", "price_cap_level": "neutral", "price_cap_block_s": False}
-
-    # Normal strategy (V3.5 Pruned 3-Tier Matrix)
-    if p < 3.0:
-        return {"price_cap_delta": -16.0, "price_cap_tag": "❌<3元禁碰", "price_cap_level": "danger", "price_cap_block_s": True}
-    if 50.0 <= mv < 100.0 and p >= 30.0:
-        return {"price_cap_delta": -10.0, "price_cap_tag": "⚠️中盘高价巨坑", "price_cap_level": "danger", "price_cap_block_s": True}
-    if 50.0 <= mv < 100.0 and p < 20.0:
-        return {"price_cap_delta": -6.0, "price_cap_tag": "⚠️50-100亿低价弱区", "price_cap_level": "warn", "price_cap_block_s": True}
-    if 100.0 <= mv < 200.0 and 5.0 <= p < 10.0:
-        return {"price_cap_delta": -5.0, "price_cap_tag": "⚠️百亿5-10元弱区", "price_cap_level": "warn", "price_cap_block_s": True}
-    if mv >= 200.0 and not (10.0 <= p < 20.0):
-        lbl = "🏛️200亿+核心中军" if (5.0 <= p < 10.0 or 30.0 <= p < 50.0) else "🏛️200亿+大中军"
-        return {"price_cap_delta": 10.0, "price_cap_tag": lbl, "price_cap_level": "good", "price_cap_block_s": False}
-    if 100.0 <= mv < 200.0 and 10.0 <= p < 50.0:
-        lbl = "🏛️百亿20-50元中军" if p >= 20.0 else "🏛️百亿10-20元中军"
-        return {"price_cap_delta": 10.0, "price_cap_tag": lbl, "price_cap_level": "good", "price_cap_block_s": False}
-    return {"price_cap_delta": 0.0, "price_cap_tag": "常规区间", "price_cap_level": "neutral", "price_cap_block_s": False}
+    return {
+        "price_cap_delta": 0.0,
+        "price_cap_tag": "",
+        "price_cap_level": "neutral",
+        "price_cap_block_s": False,
+    }
 
 
 def compute_burst_tag_v34(

@@ -532,9 +532,9 @@ def get_sector_anatomy(
         except Exception:
             pass
 
-    # Moneyflow for td
+    # Moneyflow for td (`moneyflow_daily.net_amount` is already in 万元)
     mf_map: Dict[str, float] = {
-        r["ts_code"]: round(float(r["net_amount"] or 0.0) / 1e4, 1)
+        r["ts_code"]: round(float(r["net_amount"] or 0.0), 1)
         for r in conn.execute(
             f"SELECT ts_code, net_amount FROM moneyflow_daily WHERE trade_date=? AND ts_code IN ({c_ph})",
             [td, *clean_codes],
@@ -1173,14 +1173,40 @@ def get_market_pulse_bundle(
         top3 = get_top3_hot_industries_3d(conn, td)
         combined_matches = (sp.get("matches") or []) + (nm.get("matches") or [])
         sector_ignition = detect_sector_ignition_signals(conn, td, combined_matches, top3_industries=top3, days=3, limit=10)
+        sp_10cm_all = [m for m in (sp.get("matches") or []) if not m.get("ref_only")]
+        nm_10cm_all = [m for m in (nm.get("matches") or []) if not m.get("ref_only")]
         pattern_summary = {
             "special_total": len(sp.get("matches") or []),
+            "special_10cm_total": len(sp_10cm_all),
+            "special_10cm_top": [
+                {
+                    "ts_code": m["ts_code"],
+                    "name": m["name"],
+                    "industry": m["industry"],
+                    "grade": m["pattern_grade"],
+                    "close": m.get("close"),
+                    "pct_chg": m.get("pct_chg"),
+                    "above_ma5": bool(m.get("above_ma5", False)),
+                    "theme_resonance": bool(m.get("theme_resonance", False)),
+                    "pos_tag": m.get("pos_tag", ""),
+                    "trigger_type": m.get("trigger_type", "zt"),
+                    "trigger_label": m.get("trigger_label", "涨停"),
+                    "doji_shape": m["doji_shape"],
+                    "shrink_pct": m["shrink_pct"],
+                    "circ_mv": m.get("circ_mv"),
+                    "wave_tag": m.get("wave_tag", ""),
+                    "micro_tag": m.get("micro_tag", ""),
+                }
+                for m in sp_10cm_all
+            ][:20],
             "special_s_10cm": [
                 {
                     "ts_code": m["ts_code"],
                     "name": m["name"],
                     "industry": m["industry"],
                     "score": m["pattern_score"],
+                    "above_ma5": bool(m.get("above_ma5", False)),
+                    "theme_resonance": bool(m.get("theme_resonance", False)),
                     "trigger_type": m.get("trigger_type", "zt"),
                     "trigger_label": m.get("trigger_label", "涨停"),
                     "doji_shape": m["doji_shape"],
@@ -1191,9 +1217,9 @@ def get_market_pulse_bundle(
                     "wave_tag": m.get("wave_tag", ""),
                     "micro_tag": m.get("micro_tag", ""),
                 }
-                for m in (sp.get("matches") or [])
+                for m in sp_10cm_all
                 if m.get("pattern_grade") == "S"
-            ][:10],
+            ][:20],
             "special_burst_picks": [
                 {
                     "ts_code": m["ts_code"],
@@ -1209,7 +1235,7 @@ def get_market_pulse_bundle(
                 }
                 for m in (sp.get("matches") or [])
                 if m.get("burst_tag")
-            ][:8],
+            ][:12],
             "special_ma5_picks": [
                 {
                     "ts_code": m["ts_code"],
@@ -1224,7 +1250,7 @@ def get_market_pulse_bundle(
                 }
                 for m in (sp.get("matches") or [])
                 if m.get("is_ma5_hover") or m.get("ma5_trend_level") == "danger"
-            ][:8],
+            ][:12],
             "special_surge9_top": [
                 {
                     "ts_code": m["ts_code"],
@@ -1237,10 +1263,32 @@ def get_market_pulse_bundle(
                     "doji_shape": m["doji_shape"],
                     "shrink_pct": m["shrink_pct"],
                 }
-                for m in (sp.get("matches") or [])
-                if m.get("trigger_type") == "surge" and not m.get("ref_only")
-            ][:8],
+                for m in sp_10cm_all
+                if m.get("trigger_type") == "surge"
+            ][:12],
             "normal_total": len(nm.get("matches") or []),
+            "normal_10cm_total": len(nm_10cm_all),
+            "normal_10cm_top": [
+                {
+                    "ts_code": m["ts_code"],
+                    "name": m["name"],
+                    "industry": m["industry"],
+                    "grade": m["pattern_grade"],
+                    "subtype": m["subtype_code"],
+                    "close": m.get("close"),
+                    "pct_chg": m.get("pct_chg"),
+                    "above_ma5": bool(m.get("above_ma5", False)),
+                    "theme_resonance": bool(m.get("theme_resonance", False)),
+                    "pos_tag": m.get("pos_tag", ""),
+                    "trigger_type": m.get("trigger_type", "zt"),
+                    "trigger_label": m.get("trigger_label", "涨停"),
+                    "shrink_pct": m["shrink_pct"],
+                    "circ_mv": m.get("circ_mv"),
+                    "wave_tag": m.get("wave_tag", ""),
+                    "micro_tag": m.get("micro_tag", ""),
+                }
+                for m in nm_10cm_all
+            ][:20],
             "normal_s_10cm": [
                 {
                     "ts_code": m["ts_code"],
@@ -1248,6 +1296,8 @@ def get_market_pulse_bundle(
                     "industry": m["industry"],
                     "score": m["pattern_score"],
                     "subtype": m["subtype_code"],
+                    "above_ma5": bool(m.get("above_ma5", False)),
+                    "theme_resonance": bool(m.get("theme_resonance", False)),
                     "trigger_type": m.get("trigger_type", "zt"),
                     "trigger_label": m.get("trigger_label", "涨停"),
                     "shrink_pct": m["shrink_pct"],
@@ -1257,9 +1307,9 @@ def get_market_pulse_bundle(
                     "wave_tag": m.get("wave_tag", ""),
                     "micro_tag": m.get("micro_tag", ""),
                 }
-                for m in (nm.get("matches") or [])
+                for m in nm_10cm_all
                 if m.get("pattern_grade") == "S"
-            ][:10],
+            ][:20],
             "normal_burst_picks": [
                 {
                     "ts_code": m["ts_code"],
@@ -1276,7 +1326,7 @@ def get_market_pulse_bundle(
                 }
                 for m in (nm.get("matches") or [])
                 if m.get("burst_tag")
-            ][:8],
+            ][:12],
             "normal_ma5_picks": [
                 {
                     "ts_code": m["ts_code"],
@@ -1292,7 +1342,7 @@ def get_market_pulse_bundle(
                 }
                 for m in (nm.get("matches") or [])
                 if m.get("is_ma5_hover") or m.get("ma5_trend_level") == "danger"
-            ][:8],
+            ][:12],
             "normal_surge9_top": [
                 {
                     "ts_code": m["ts_code"],
@@ -1305,9 +1355,9 @@ def get_market_pulse_bundle(
                     "trigger_close_pct": m.get("trigger_close_pct"),
                     "shrink_pct": m["shrink_pct"],
                 }
-                for m in (nm.get("matches") or [])
-                if m.get("trigger_type") == "surge" and not m.get("ref_only")
-            ][:8],
+                for m in nm_10cm_all
+                if m.get("trigger_type") == "surge"
+            ][:12],
         }
 
     # 5. Active holdings
@@ -1459,9 +1509,9 @@ def run_batch_stock_checkup(
             mf_map[r["ts_code"]].append(
                 {
                     "date": r["trade_date"],
-                    "net_wan": round(float(r["net_amount"] or 0.0) / 1e4, 1),
+                    "net_wan": round(float(r["net_amount"] or 0.0), 1),
                     "net_rate": round(float(r["net_amount_rate"] or 0.0), 2),
-                    "elg_wan": round(float(r["buy_elg_amount"] or 0.0) / 1e4, 1),
+                    "elg_wan": round(float(r["buy_elg_amount"] or 0.0), 1),
                 }
             )
 

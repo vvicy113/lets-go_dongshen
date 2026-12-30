@@ -103,6 +103,7 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
   const [hideHighWave, setHideHighWave] = useState(false);
   const [onlyBurst, setOnlyBurst] = useState(false);
   const [onlyMa5Hover, setOnlyMa5Hover] = useState(false);
+  const [sortBy, setSortBy] = useState<'default' | 'mainline' | 'shrink' | 'pct' | 'mv'>('default');
   const [ssnFilter, setSsnFilter] = useState<'all' | 'ignite' | 'surge' | 'breakout' | 'expiring'>('all');
   const [searchKw, setSearchKw] = useState('');
   const [showDetached, setShowDetached] = useState(true);
@@ -251,8 +252,23 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
           (x.reason || '').toLowerCase().includes(kw),
       );
     }
+    if (sortBy === 'mainline') {
+      list.sort(
+        (a, b) =>
+          Number(Boolean(b.theme_resonance)) - Number(Boolean(a.theme_resonance)) ||
+          Number(Boolean(b.above_ma5 ?? (b.ma5 != null && b.close >= b.ma5))) -
+            Number(Boolean(a.above_ma5 ?? (a.ma5 != null && a.close >= a.ma5))) ||
+          (a.shrink_pct ?? 999) - (b.shrink_pct ?? 999),
+      );
+    } else if (sortBy === 'shrink') {
+      list.sort((a, b) => (a.shrink_pct ?? 999) - (b.shrink_pct ?? 999));
+    } else if (sortBy === 'pct') {
+      list.sort((a, b) => (b.pct_chg ?? -99) - (a.pct_chg ?? -99));
+    } else if (sortBy === 'mv') {
+      list.sort((a, b) => (a.circ_mv ?? 999999) - (b.circ_mv ?? 999999));
+    }
     return list;
-  }, [state?.normal_items, gradeFilter, subtypeFilter, sourceFilter, hideRef20cm, selectedIndustry, hideHighWave, onlyBurst, onlyMa5Hover, searchKw]);
+  }, [state?.normal_items, gradeFilter, subtypeFilter, sourceFilter, hideRef20cm, selectedIndustry, hideHighWave, onlyBurst, onlyMa5Hover, searchKw, sortBy]);
 
   const filteredSsn = useMemo(() => {
     let list = [...(state?.ssn_items || [])];
@@ -952,17 +968,31 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                         </button>
                       ))}
                     </div>
-                    <button
-                      onClick={() => setHideRef20cm((v) => !v)}
-                      title="20cm创业/科创股仅作为识别主线与先锋风向参考，开启后只看可买10cm主板"
-                      className={`px-2 py-0.5 rounded border transition text-[11px] ${
-                        hideRef20cm
-                          ? 'bg-sky-500/20 text-sky-200 border-sky-500/45 font-semibold'
-                          : 'bg-terminal-bg/60 text-slate-400 border-terminal-border hover:text-slate-200'
-                      }`}
-                    >
-                      {hideRef20cm ? '仅看10cm可买' : `含20cm参考 (${state?.summary.ref_20cm_count ?? 0})`}
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={sortBy}
+                        onChange={(e) => setSortBy(e.target.value as any)}
+                        title="按客观结构维度透明排序（已取消黑箱打分排序）"
+                        className="px-2 py-0.5 rounded bg-terminal-bg border border-terminal-border text-[11px] text-slate-200 focus:outline-none focus:border-emerald-500/60"
+                      >
+                        <option value="default">排序: 结构·MA5·主线</option>
+                        <option value="mainline">排序: 主线共振优先</option>
+                        <option value="shrink">排序: 缩量最纯</option>
+                        <option value="pct">排序: 当日涨幅强→弱</option>
+                        <option value="mv">排序: 流通市值小→大</option>
+                      </select>
+                      <button
+                        onClick={() => setHideRef20cm((v) => !v)}
+                        title="20cm创业/科创股仅作为识别主线与先锋风向参考，开启后只看可买10cm主板"
+                        className={`px-2 py-0.5 rounded border transition text-[11px] ${
+                          hideRef20cm
+                            ? 'bg-sky-500/20 text-sky-200 border-sky-500/45 font-semibold'
+                            : 'bg-terminal-bg/60 text-slate-400 border-terminal-border hover:text-slate-200'
+                        }`}
+                      >
+                        {hideRef20cm ? '仅看10cm可买' : `含20cm参考 (${state?.summary.ref_20cm_count ?? 0})`}
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -999,8 +1029,11 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                         >
                           <div className="min-w-0 flex-1 space-y-1">
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className={`px-1.5 py-0.5 rounded border font-mono text-[10px] font-bold ${gradeCls}`}>
-                                {item.pattern_grade}·{Math.round(item.pattern_score)}
+                              <span
+                                title="透明三级分级（S=优选 / A=备选 / B=观察，无黑箱打分）"
+                                className={`px-1.5 py-0.5 rounded border font-mono text-[10px] font-bold ${gradeCls}`}
+                              >
+                                {item.pattern_grade}级
                               </span>
                               <span className="font-bold text-sm text-slate-100">{item.name}</span>
                               <span className="font-mono text-[11px] text-slate-400">{item.ts_code.split('.')[0]}</span>
@@ -1035,6 +1068,18 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                               <span className="text-[10px] px-1.5 py-0.5 rounded border bg-cyan-500/12 text-cyan-200 border-cyan-500/35">
                                 {item.pos_tag}
                               </span>
+                              {item.ma5 != null && item.ma5 > 0 && (
+                                <span
+                                  title={`收盘 ${item.close?.toFixed(2)} vs MA5 ${item.ma5.toFixed(2)}`}
+                                  className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${
+                                    (item.above_ma5 ?? item.close >= item.ma5)
+                                      ? 'bg-teal-500/15 text-teal-200 border-teal-500/40'
+                                      : 'bg-amber-500/12 text-amber-300/90 border-amber-500/35'
+                                  }`}
+                                >
+                                  {(item.above_ma5 ?? item.close >= item.ma5) ? '站MA5' : 'MA5下'}
+                                </span>
+                              )}
                               {item.theme_resonance && (
                                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-500/18 text-red-200 border border-red-500/40 inline-flex items-center gap-0.5">
                                   <Flame className="w-2.5 h-2.5" /> 主线共振
@@ -1042,7 +1087,7 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                               )}
                               {item.wave_tag && (
                                 <span
-                                  title={`近30日涨停/炸板脉冲波（深跌≥25%清零）：${item.wave_num ?? 1}波 · 近60日低点累计涨幅：${item.runup_60d ?? 0}%`}
+                                  title={`近30日涨停/炸板脉冲波：${item.wave_num ?? 1}波 · 近60日低点累计涨幅：${item.runup_60d ?? 0}%`}
                                   className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${
                                     item.wave_level === 'good'
                                       ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
@@ -1058,36 +1103,9 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                                   {item.runup_60d != null ? ` +${Math.round(item.runup_60d)}%` : ''}
                                 </span>
                               )}
-                              {item.price_cap_tag &&
-                                !['常规轻盘', '常规中盘', '20cm参考'].includes(item.price_cap_tag) && (
-                                  <span
-                                    title={`V3.4 股价×市值矩阵 · 流通市值 ${item.circ_mv != null ? item.circ_mv.toFixed(1) : '--'}亿 / 股价 ${item.close?.toFixed(2)}元 · 修正 ${(item.price_cap_delta ?? 0) > 0 ? '+' : ''}${item.price_cap_delta ?? 0}分${item.price_cap_block_s ? '（锁S）' : ''}`}
-                                    className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${
-                                      item.price_cap_level === 'good'
-                                        ? 'bg-emerald-500/18 text-emerald-200 border-emerald-400/45'
-                                        : item.price_cap_level === 'danger'
-                                        ? 'bg-red-500/20 text-red-200 border-red-500/50 font-semibold'
-                                        : 'bg-orange-500/15 text-orange-200 border-orange-500/40'
-                                    }`}
-                                  >
-                                    {item.price_cap_tag}
-                                  </span>
-                                )}
-                              {item.burst_tag && (
-                                <span
-                                  title={item.burst_tip || '2026实证高涨停/二波基因'}
-                                  className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${
-                                    item.burst_level === 'elite'
-                                      ? 'bg-gradient-to-r from-fuchsia-500/30 to-rose-500/30 text-fuchsia-100 border-fuchsia-400/60'
-                                      : 'bg-purple-500/20 text-purple-200 border-purple-400/45'
-                                  }`}
-                                >
-                                  {item.burst_tag}
-                                </span>
-                              )}
                               {item.ma5_trend_tag && (
                                 <span
-                                  title={item.ma5_trend_tip || '2026全周期实证MA5趋势信号'}
+                                  title={item.ma5_trend_tip || 'MA5趋势信号'}
                                   className={`text-[10px] px-1.5 py-0.5 rounded border font-semibold ${
                                     item.ma5_trend_level === 'danger'
                                       ? 'bg-red-500/25 text-red-200 border-red-400/60'
@@ -1097,14 +1115,6 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                                   }`}
                                 >
                                   {item.ma5_trend_tag}
-                                </span>
-                              )}
-                              {item.stale_tag && (
-                                <span
-                                  title="连续两个交易日命中同一非涨停前驱锚点，V3.4滞留衰减扣分并锁S"
-                                  className="text-[10px] px-1.5 py-0.5 rounded border bg-slate-800/90 text-slate-300 border-slate-600/80"
-                                >
-                                  {item.stale_tag}
                                 </span>
                               )}
                               {item.micro_tag && item.micro_tag !== '均衡换手' && (
@@ -1392,7 +1402,7 @@ export const NormalPatternPanel: React.FC<NormalPatternPanelProps> = ({
                           <div className="min-w-0 flex-1 space-y-1">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span className="px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-200 border border-blue-500/40 font-mono text-[10px] font-bold">
-                                {item.pattern_grade}·{Math.round(item.pattern_score)}
+                                {item.pattern_grade}级
                               </span>
                               <span className="font-bold text-sm text-slate-100">{item.name}</span>
                               <span className="font-mono text-[11px] text-slate-400">{item.ts_code.split('.')[0]}</span>

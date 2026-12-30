@@ -49,7 +49,7 @@ def scan_ssp_ssn_actionable(
     conn: sqlite3.Connection,
     trade_date: str,
     use_live: bool = False,
-    limit: int = 12,
+    limit: int = 20,
 ) -> Dict[str, Any]:
     """
     Scan ALL active 10cm (>=30亿) SSP & SSN pool entries and classify today's actionable setups:
@@ -247,32 +247,31 @@ def scan_ssp_ssn_actionable(
             entry["signal_reason"] = f"早盘{adiag.get('auction_tag')} (距板D+{days_since_zt}, 竞昨比{ai.get('auc_ratio_pct')}%)"
             morning_ignites.append(entry)
 
-        # V3.5 Empirically Verified SSP/SSN Afternoon Incremental Buy Points (ALL 3/3 half-years positive!):
-        # Strictly gated to `震荡 (40-75板)` + `days_tracked <= 5` (avoid D+6+ decay!) + holding trigger_low:
-        #   1. SSN-MA5悬空 (D0=S: T+1 +0.63%, T+5 +1.46%, win 56.4%, big-loss 2.1%; All SSN: +0.37%, bl 2.0%)
-        #   2. SSP-MA5悬空 (真涨停: T+1 +0.24%, T+3 +0.36%, bl 3.1%)
-        #   3. SSN/SSP D+1..3 二次缩量企稳 (vol < prev, -2%..+3%: SSN +0.23% / T+5 +0.57%, SSP +0.13%)
-        # Note: Falsified mild bounce (+0.5~+4.5% without shrink/MA5) is explicitly NOT rewarded!
+        # V3.8 Transparent SSP/SSN Afternoon Setups:
+        # Surface all clean D+1..5 setups holding trigger_low (no black-box score gating, no silent hiding!).
+        # Macro regime caution (non-震荡 MA5 hover) is attached as a clear note rather than silently hiding candidates.
         is_zt_trig = (entry["trigger_type"] == "zt")
-        if reg_name == "震荡" and 1 <= days_tracked <= 5 and hold_trig_low:
+        if 1 <= days_tracked <= 5 and hold_trig_low:
             setup_reasons = []
-            setup_score = float(r.get("pattern_score") or 50.0)
+            setup_priority = 0
             if ma5_hover and (entry["pool_type"] == "SSN" or is_zt_trig):
-                tier_bonus = 24.0 if (entry["pool_type"] == "SSN" and entry["grade"] == "S") else (18.0 if entry["pool_type"] == "SSN" else 14.0)
-                lbl = "👑SSN(S)沿MA5悬空" if (entry["pool_type"] == "SSN" and entry["grade"] == "S") else f"📈{entry['pool_type']}沿MA5悬空"
+                lbl = f"📈{entry['pool_type']}沿MA5悬空" if reg_name == "震荡" else f"📈{entry['pool_type']}沿MA5({reg_name}注意防守)"
                 setup_reasons.append(lbl)
-                setup_score += tier_bonus
-            if 1 <= days_tracked <= 3 and vol_vs_prev is not None and vol_vs_prev < 1.0 and -2.0 <= cur_pct <= 3.0:
+                setup_priority += 20
+            if 1 <= days_tracked <= 3 and vol_vs_prev is not None and vol_vs_prev < 1.0 and -2.5 <= cur_pct <= 3.5:
                 setup_reasons.append(f"D+{days_tracked}二次缩量企稳({vol_vs_prev:.2f}x)")
-                setup_score += 12.0 if entry["pool_type"] == "SSN" else 8.0
+                setup_priority += 15
+            if cur_p >= ma5 > 0 and not ma5_hover and -2.0 <= cur_pct <= 3.0 and (vol_vs_prev is None or vol_vs_prev <= 1.15):
+                setup_reasons.append("站稳MA5缩量横盘")
+                setup_priority += 8
             if setup_reasons:
                 if mi.get("micro_tag") == "早盘洗筹":
                     setup_reasons.append("🧼1min早盘洗筹")
-                    setup_score += 5.0
+                    setup_priority += 4
                 if vs_vwap is not None and vs_vwap >= -0.2:
                     setup_reasons.append(f"站稳VWAP({vs_vwap:+.1f}%)")
-                    setup_score += 3.0
-                entry["setup_score"] = round(setup_score, 1)
+                    setup_priority += 2
+                entry["setup_score"] = round(float(setup_priority), 1)
                 entry["setup_reasons"] = setup_reasons
                 afternoon_setups.append(entry)
 
@@ -332,8 +331,8 @@ def run_intraday_combat_monitor(
     # 2. 09:25 Call-Auction quick context
     auction_ctx = run_0925_auction_checkup(conn, trade_date=td, live=use_live, extra_stocks=extra_watch, include_prev_zt=False)
 
-    # 3. SSP / SSN Actionable Radar
-    ssp_ssn = scan_ssp_ssn_actionable(conn, td, use_live=use_live, limit=12)
+    # 3. SSP / SSN Actionable Radar (wider pool: up to 20 choices)
+    ssp_ssn = scan_ssp_ssn_actionable(conn, td, use_live=use_live, limit=20)
 
     # 4. Special / Normal + Explicit Attack Precursors (`surge` & `broken`)
     patterns_block: Dict[str, Any] = {}
@@ -360,6 +359,12 @@ def run_intraday_combat_monitor(
                 "industry": m.get("industry", ""),
                 "grade": m.get("pattern_grade"),
                 "score": m.get("pattern_score"),
+                "close": m.get("close"),
+                "pct_chg": m.get("pct_chg"),
+                "above_ma5": bool(m.get("above_ma5", False)),
+                "close_vs_ma5_pct": m.get("close_vs_ma5_pct"),
+                "theme_resonance": bool(m.get("theme_resonance", False)),
+                "pos_tag": m.get("pos_tag", ""),
                 "trigger_type": m.get("trigger_type", "zt"),
                 "trigger_label": m.get("trigger_label", "涨停"),
                 "trigger_high_pct": m.get("trigger_high_pct"),
@@ -375,10 +380,10 @@ def run_intraday_combat_monitor(
                 "circ_mv_yi": m.get("circ_mv"),
             }
 
-        precursor_block["special_surge9"] = [_brief(m) for m in sp_10 if m.get("trigger_type") == "surge"][:8]
-        precursor_block["special_broken"] = [_brief(m) for m in sp_10 if m.get("trigger_type") == "broken"][:8]
-        precursor_block["normal_surge9"] = [_brief(m, True) for m in nm_10 if m.get("trigger_type") == "surge"][:8]
-        precursor_block["normal_broken"] = [_brief(m, True) for m in nm_10 if m.get("trigger_type") == "broken"][:8]
+        precursor_block["special_surge9"] = [_brief(m) for m in sp_10 if m.get("trigger_type") == "surge"][:12]
+        precursor_block["special_broken"] = [_brief(m) for m in sp_10 if m.get("trigger_type") == "broken"][:12]
+        precursor_block["normal_surge9"] = [_brief(m, True) for m in nm_10 if m.get("trigger_type") == "surge"][:12]
+        precursor_block["normal_broken"] = [_brief(m, True) for m in nm_10 if m.get("trigger_type") == "broken"][:12]
 
         tot_prec = (
             len(precursor_block["special_surge9"])
@@ -395,20 +400,20 @@ def run_intraday_combat_monitor(
                 f"Normal(冲高9%+: {len(precursor_block['normal_surge9'])}, 炸板: {len(precursor_block['normal_broken'])})"
             )
 
-        # Run mandatory Risk Red-Card audit on Top candidate pool (top 6 Special + top 6 Normal + top 4 SSP/SSN setups)
+        # V3.8 Broader Choice Pool: audit top 12 Special + top 12 Normal + top 8 SSP/SSN (up to 32 candidates!)
         top_cand_codes = []
-        for lst in (sp_10[:6], nm_10[:6], ssp_ssn.get("afternoon_setups", [])[:4]):
+        for lst in (sp_10[:12], nm_10[:12], ssp_ssn.get("afternoon_setups", [])[:8]):
             for it in lst:
                 if it["ts_code"] not in top_cand_codes:
                     top_cand_codes.append(it["ts_code"])
-        cand_risk = evaluate_stock_risk_cards(conn, top_cand_codes[:16], mode="candidate", trade_date=td, live=use_live) if top_cand_codes else {"items": []}
+        cand_risk = evaluate_stock_risk_cards(conn, top_cand_codes[:32], mode="candidate", trade_date=td, live=use_live) if top_cand_codes else {"items": []}
         cand_risk_map = {x["ts_code"]: x for x in (cand_risk.get("items") or [])}
 
         patterns_block = {
             "special_10cm_total": len(sp_10),
             "normal_10cm_total": len(nm_10),
-            "special_top": [{**_brief(m), "risk_audit": cand_risk_map.get(m["ts_code"])} for m in sp_10[:8]],
-            "normal_top": [{**_brief(m, True), "risk_audit": cand_risk_map.get(m["ts_code"])} for m in nm_10[:8]],
+            "special_top": [{**_brief(m), "risk_audit": cand_risk_map.get(m["ts_code"])} for m in sp_10[:20]],
+            "normal_top": [{**_brief(m, True), "risk_audit": cand_risk_map.get(m["ts_code"])} for m in nm_10[:20]],
         }
 
     return {

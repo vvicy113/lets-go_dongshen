@@ -628,10 +628,11 @@ def evaluate_stock_risk_cards(
         # ------------------------------------------------------------------
         # 6. Moneyflow & LHB Selling Pressure
         # ------------------------------------------------------------------
+        # Note: `moneyflow_daily.net_amount` is already stored in 万元 (Tushare moneyflow_dc unit).
         mfs = mf_map.get(tc) or []
         if len(mfs) >= 2:
-            m0 = float(mfs[0].get("net_amount") or 0.0) / 1e4
-            m1 = float(mfs[1].get("net_amount") or 0.0) / 1e4
+            m0 = float(mfs[0].get("net_amount") or 0.0)
+            m1 = float(mfs[1].get("net_amount") or 0.0)
             if m0 < -2000 and m1 < -2000:
                 amber_cards.append(
                     _make_card(

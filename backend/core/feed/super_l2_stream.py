@@ -255,13 +255,14 @@ def build_50_slot_plan(
             from backend.core.pattern_special import get_special_config, scan_special_candidates
 
             sp_res = scan_special_candidates(conn, target_td, cfg=get_special_config(conn), use_live_quotes=use_live)
-            for c in (sp_res.get("matches") or [])[:16]:
+            sp_10cm = [c for c in (sp_res.get("matches") or []) if not c.get("ref_only")]
+            for c in sp_10cm[:16]:
                 _add_slot(
                     c["ts_code"],
                     "tail_candidate",
-                    f"Special({c.get('grade','')}/{c.get('score','')})",
+                    f"Special({c.get('pattern_grade', '')}级)",
                     strategy_hint="special",
-                    extra_meta={"pool": "special", "grade": c.get("grade"), "score": c.get("score")},
+                    extra_meta={"pool": "special", "grade": c.get("pattern_grade"), "above_ma5": c.get("above_ma5")},
                 )
         except Exception:
             pass
@@ -270,13 +271,14 @@ def build_50_slot_plan(
             from backend.core.pattern_normal import get_normal_config, scan_normal_candidates
 
             nm_res = scan_normal_candidates(conn, target_td, cfg=get_normal_config(conn), use_live_quotes=use_live)
-            for c in (nm_res.get("matches") or [])[:14]:
+            nm_10cm = [c for c in (nm_res.get("matches") or []) if not c.get("ref_only")]
+            for c in nm_10cm[:16]:
                 _add_slot(
                     c["ts_code"],
                     "tail_candidate",
-                    f"Normal({c.get('grade','')}/{c.get('score','')})",
+                    f"Normal({c.get('pattern_grade', '')}级·{c.get('subtype_code', '')})",
                     strategy_hint="normal",
-                    extra_meta={"pool": "normal", "grade": c.get("grade"), "score": c.get("score")},
+                    extra_meta={"pool": "normal", "grade": c.get("pattern_grade"), "above_ma5": c.get("above_ma5")},
                 )
         except Exception:
             pass

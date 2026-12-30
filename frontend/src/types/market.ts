@@ -1033,8 +1033,10 @@ export interface SpecialPatternItem {
   hold_zt_open?: boolean;
   dist_zt_open_pct?: number | null;
   pos_tag?: string;
+  theme_resonance?: boolean;
   ma5?: number | null;
   ma10?: number | null;
+  above_ma5?: boolean;
   pattern_score: number;
   pattern_grade: 'S' | 'A' | 'B' | string;
   vol_sparkline?: SpecialVolumeBar[];
@@ -1368,6 +1370,7 @@ export interface NormalPatternItem {
   theme_resonance?: boolean;
   ma5?: number | null;
   ma10?: number | null;
+  above_ma5?: boolean;
   pattern_score: number;
   pattern_grade: 'S' | 'A' | 'B' | string;
   vol_sparkline?: SpecialVolumeBar[];

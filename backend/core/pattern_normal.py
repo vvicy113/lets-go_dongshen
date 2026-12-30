@@ -487,81 +487,19 @@ def evaluate_normal_candidate(
         blob = f"{reason} {industry} {' '.join(concepts)}"
         theme_hit = any(ht in blob for ht in hot_themes)
 
-    # V3.1 Empirically Calibrated 100-Point Score (296 trading days, 10,007 zero-look-ahead signals):
-    #   - N1 首阴急缩 (+0.08%, only positive subtype; +0.33% in 震荡市) >> N2 (-0.38%, 26.6% big-loss)
-    #   - Main board 10cm (-0.09%) >> 20cm (-0.31%, 28.0% big-loss)
-    #   - Large/Mid core cap (>=150亿 +0.03% only positive cap tier) > Mid > Small (<50亿 -0.20%)
-    #   - 震荡甜点 (40-75板 +0.09%) >> 冰点 (-0.44%) & 高潮 (-0.38%)
-    #   - 放量烂板 (-0.94%, 39.2% big-loss) hard penalty
+    # V3.8 Transparent Factual Tiering (NO V3.4/V3.5 black-box Price×CircMV, regime micro-deltas, or repeat penalties!)
     board_type = str(zt_info.get("board_type") or "main")
     circ_mv = float(zt_info.get("circ_mv") or 0.0)
+    above_ma5 = bool(ma5 is not None and ma5 > 0 and c >= ma5)
 
-    score = 0.0
-    # 1. Subtype edge base (N1=32, N4=17, N3=15, N2=4)
-    score += float(sub_meta["base_score"])
-    # 2. Board type (10cm main vs 20cm meat-grinder)
-    score += 12.0 if board_type == "main" else -10.0
-    # 3. V3.4 Empirical Price × Circulating Market Cap Matrix (replaces legacy flat cap bonus)
+    # Retired V3.4/V3.5 Price × CircMV matrix (kept as neutral fields for backward compatibility)
     pc_v34 = compute_price_cap_v34("normal", c, circ_mv, trigger_type=trigger_type, board_type=board_type)
-    score += float(pc_v34["price_cap_delta"])
     price_cap_tag = str(pc_v34["price_cap_tag"])
     price_cap_level = str(pc_v34["price_cap_level"])
-    price_cap_delta = float(pc_v34["price_cap_delta"])
+    price_cap_delta = 0.0
     price_cap_block_s = bool(pc_v34["price_cap_block_s"])
-    # 4. V3.5 Monotonic volume shrink purity & depth (<35% +10 > 35-50% +7 > 50-65% +4)
-    score += 6.0 if bounce_days == 0 else 2.0
-    if shrink_ratio < 0.35:
-        score += 10.0
-    elif shrink_ratio <= 0.50:
-        score += 7.0
-    else:
-        score += 4.0
-    # 5. Structural support precision
-    if hold_zt_open and near_ma:
-        score += 10.0
-    elif hold_zt_open:
-        score += 6.0
-    else:
-        score += 2.0
-    # 6. Mainstream Top-3 resonance (strictly <= target_date)
-    if in_top3_ind:
-        score += 10.0
-    elif theme_hit:
-        score += 6.0
-    # 7. V3.5 Prior trigger quality guardrail (2025H2–2026H2 clean PIT audit)
-    s_blocked_by_trigger = False
-    if trigger_type == "zt":
-        if zt_qtag in ("缩量一字", "放量一字"):
-            score -= 6.0
-            s_blocked_by_trigger = True
-        elif zt_qtag == "撤单漏单":
-            score -= 5.0
-        elif zt_qtag == "放量烂板":
-            # In 10cm >=30亿 震荡, Normal 放量烂板 is +0.19%/T+5 +0.39%; remove old -15/S-block
-            score -= 2.0
-        elif zt_qtag in ("巨单强封", "强封锁筹", "健康换手"):
-            score += 3.0
-    elif trigger_type == "surge":
-        # V3.5 Clean PIT: Normal 震荡 + surge(close>=+5%) is 3/3 pos (+0.24% T+1 / +0.51% T+3, bl 3.3%)!
-        if zt_qtag == "冲高强承接":
-            score += 4.0
-        elif zt_qtag == "冲高试盘":
-            score -= 2.0
-            s_blocked_by_trigger = True
-        else:
-            score -= 6.0
-            s_blocked_by_trigger = True
-    else:  # broken — V3.5 clean PIT: remove falsified 低位缩量反包 exemption, hard-block S
-        if zt_qtag == "炸板深套":
-            score -= 10.0
-            s_blocked_by_trigger = True
-        else:
-            score -= 6.0
-            s_blocked_by_trigger = True
-    # 8. Strict point-in-time Day-T market regime traffic light
-    if market_regime:
-        score += float(market_regime.get("normal_delta") or 0.0)
-    # 9. V3.2 Wave stage & 60-day position factor (strictly <= target_date)
+
+    # Factual wave & 60d/20d position flags (pure guardrail, no secret arithmetic)
     wi = wave_info or {}
     wave_num = int(wi.get("wave_num", 1))
     runup_60d = float(wi.get("runup_60d", 0.0))
@@ -571,48 +509,51 @@ def evaluate_normal_candidate(
     wave_tag = str(wi.get("wave_tag") or "")
     wave_level = str(wi.get("wave_level") or "neutral")
     high_risk_pos = bool(wi.get("high_risk_pos", False))
-    if wi:
-        score += float(wi.get("wave_delta") or 0.0)
 
-    # 10. V3.4 Non-ZT Consecutive Stagnant / Repeat Signal Decay (strictly <= target_date)
+    # Retired V3.4 repeat-signal decay
     is_repeat_signal = False
     stale_tag = ""
-    s_blocked_by_repeat = False
-    if trigger_type != "zt" and days_after_peak >= 2 and len(seq) >= 3:
-        yb = seq[-2]
-        yo = float(yb.get("open") or 0.0)
-        yc = float(yb.get("close") or 0.0)
-        ypc = float(yb.get("pre_close") or yo or 0.0)
-        yvol = float(yb.get("vol") or 0.0)
-        if yo > 0 and yc > 0 and ypc > 0 and yvol > 0:
-            y_body = abs(yc - yo) / ypc * 100.0
-            y_pct = float(yb.get("pct_chg") if yb.get("pct_chg") is not None else ((yc / ypc - 1.0) * 100.0))
-            if (
-                float(cfg["min_body_pct"]) <= y_body <= float(cfg["max_body_pct"])
-                and abs(y_pct) < 9.2
-                and (yvol / peak_vol) <= float(cfg["max_shrink_ratio"])
-            ):
-                is_repeat_signal = True
-                score -= 6.0
-                s_blocked_by_repeat = True
-                stale_tag = "⏳非板滞留"
 
-    score = round(max(10.0, min(99.0, score)), 1)
-    regime_block_s = bool((market_regime or {}).get("regime") in ("高潮", "首冰"))
-    s_blocked_v34 = bool(
-        primary_sub == "N2"
-        or s_blocked_by_trigger
+    # Transparent 3-tier classification (S = 优选 / A = 常规备选 / B = 观察参考)
+    clean_subtype = primary_sub in ("N1", "N2A", "N3", "N4")
+    clean_trigger = bool(
+        (trigger_type == "zt" and zt_qtag not in ("缩量一字", "放量一字"))
+        or (trigger_type == "surge" and zt_qtag == "冲高强承接")
+    )
+    hard_warn = bool(
+        ref_only
+        or board_type != "main"
         or high_risk_pos
-        or price_cap_block_s
-        or s_blocked_by_repeat
-        or regime_block_s
+        or primary_sub == "N2"
+        or zt_qtag in ("缩量一字", "放量一字", "炸板深套")
     )
-    # S-grade reserved for non-20cm, non-N2, non-lanban/broken-trap, non-high-risk, non-price-cap-pitfall elite setups
-    grade = (
-        "S"
-        if (score >= 72.0 and board_type == "main" and not ref_only and not s_blocked_v34)
-        else ("A" if score >= 56.0 else "B")
-    )
+    good_support = bool(hold_zt_open or above_ma5)
+    s_blocked_v34 = hard_warn
+
+    if not hard_warn and clean_subtype and good_support and clean_trigger and shrink_ratio <= 0.65:
+        grade = "S"
+    elif board_type == "main" and not ref_only and not high_risk_pos:
+        grade = "A"
+    else:
+        grade = "B"
+
+    # Transparent structural sort key stored in `pattern_score` solely for consistent SQL/API ordering
+    # (S: 80–97, A: 65–79, B: 45–59 — strictly determined by visible facts: 站稳MA5 / 主线共振 / N1·N2A / 真涨停)
+    base_sc = 80.0 if grade == "S" else (65.0 if grade == "A" else 45.0)
+    if above_ma5:
+        base_sc += 6.0
+    if in_top3_ind:
+        base_sc += 5.0
+    elif theme_hit:
+        base_sc += 3.0
+    if primary_sub in ("N1", "N2A"):
+        base_sc += 3.0
+    if trigger_type == "zt":
+        base_sc += 2.0
+    if bounce_days == 0:
+        base_sc += 1.0
+    score = round(base_sc, 1)
+
     burst = compute_burst_tag_v34(
         "normal",
         board_type=board_type,
@@ -643,7 +584,7 @@ def evaluate_normal_candidate(
         runup_60d=runup_60d,
         wave_tag=wave_tag,
         subtype_code=primary_sub,
-        price_cap_block_s=price_cap_block_s,
+        price_cap_block_s=False,
     )
 
     sparkline = []
@@ -706,6 +647,7 @@ def evaluate_normal_candidate(
         "theme_resonance": theme_hit,
         "ma5": ma5,
         "ma10": ma10,
+        "above_ma5": above_ma5,
         "pattern_score": score,
         "pattern_grade": grade,
         "vol_sparkline": sparkline,
@@ -884,7 +826,7 @@ def scan_normal_candidates(
         if m:
             matches.append(m)
 
-    # V3.2 1-min intraday microstructure badges (matched stocks only; light -4 penalty for fishing-line only)
+    # V3.8 Slim: Factual 1-min intraday microstructure tags (fishing-line downgrades S -> A without opaque score math)
     if matches:
         micro_map = compute_intraday_micro_batch(
             [m["ts_code"] for m in matches],
@@ -901,23 +843,23 @@ def scan_normal_candidates(
             m["peak_3m_ret"] = mi["peak_3m_ret"]
             m["peak_3m_time"] = mi["peak_3m_time"]
             m["fishing_line"] = mi["fishing_line"]
-            mdelta = float(mi.get("micro_delta") or 0.0)
-            if mdelta != 0.0:
-                new_sc = round(max(10.0, min(99.0, float(m["pattern_score"]) + mdelta)), 1)
-                m["pattern_score"] = new_sc
-                m["pattern_grade"] = (
-                    "S"
-                    if (
-                        new_sc >= 72.0
-                        and m["board_type"] == "main"
-                        and not m.get("ref_only")
-                        and not m.get("s_blocked_v34")
-                        and not m.get("fishing_line")
-                    )
-                    else ("A" if new_sc >= 56.0 else "B")
-                )
+            if mi.get("fishing_line") and m["pattern_grade"] == "S":
+                m["pattern_grade"] = "A"
+                m["pattern_score"] = round(max(60.0, float(m["pattern_score"]) - 15.0), 1)
 
-    matches.sort(key=lambda x: (-x["pattern_score"], x["subtype_code"], x["shrink_ratio"]))
+    # V3.8 Transparent Factual Sort: Tier (S > A > B) -> 站稳MA5 -> 主线共振 -> 首选形态(N1/N2A) -> 前驱类型 -> 缩量纯度
+    _g_ord = {"S": 0, "A": 1, "B": 2}
+    _t_ord = {"zt": 0, "surge": 1, "broken": 2}
+    matches.sort(
+        key=lambda x: (
+            _g_ord.get(x.get("pattern_grade", "B"), 2),
+            0 if x.get("above_ma5") else 1,
+            0 if x.get("theme_resonance") else 1,
+            0 if x.get("subtype_code") in ("N1", "N2A") else 1,
+            _t_ord.get(x.get("trigger_type", "zt"), 2),
+            x["shrink_ratio"],
+        )
+    )
     sector_ignition = detect_sector_ignition_signals(conn, target_date, matches, top3_industries=top3_inds, days=3, limit=8)
     return {
         "trade_date": target_date,
@@ -962,6 +904,7 @@ def _build_normal_meta(m: Dict[str, Any]) -> Dict[str, Any]:
         "circ_mv": m["circ_mv"],
         "ma5": m["ma5"],
         "ma10": m["ma10"],
+        "above_ma5": bool(m.get("above_ma5", False)),
         "zt_seal_amount": m.get("zt_seal_amount"),
         "zt_max_seal_amount": m.get("zt_max_seal_amount"),
         "zt_seal_retain_pct": m.get("zt_seal_retain_pct"),
